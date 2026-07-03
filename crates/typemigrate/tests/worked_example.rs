@@ -425,25 +425,27 @@ fn graph_builds_from_registered_edges() {
     assert_eq!(graph.edges().len(), 4);
 }
 
-/// End-to-end against a real Postgres. Skipped unless TYPEMIGRATE_TEST_DB is
-/// set (e.g. postgres://postgres:typemigrate@localhost:5433/postgres).
-/// Simulates *adoption*: the users table already exists at V1 with data, the
-/// frontier says so, and `up` carries it through both steps.
-#[test]
-fn end_to_end_against_postgres() {
+/// Connect to the test database (if configured) and reset an isolated schema
+/// for one test. Returns None — skipping the test — when TYPEMIGRATE_TEST_DB
+/// is unset (e.g. postgres://postgres:typemigrate@localhost:5433/postgres).
+fn connect_and_reset(schema: &str) -> Option<postgres::Client> {
     let Ok(url) = std::env::var("TYPEMIGRATE_TEST_DB") else {
-        eprintln!("skipping end_to_end_against_postgres: TYPEMIGRATE_TEST_DB not set");
-        return;
+        eprintln!("skipping: TYPEMIGRATE_TEST_DB not set");
+        return None;
     };
     let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
     client
-        .batch_execute(
-            "DROP SCHEMA IF EXISTS tm_e2e CASCADE; CREATE SCHEMA tm_e2e; \
-             SET search_path TO tm_e2e;",
-        )
+        .batch_execute(&format!(
+            "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; \
+             SET search_path TO {schema};"
+        ))
         .unwrap();
+    Some(client)
+}
 
-    // A pre-typemigrate database: V1 schema, live data.
+/// Simulate *adoption* of a pre-typemigrate database: the users table already
+/// exists at V1 with data, and the frontier is declared by hand.
+fn adopt_users_at_v1(client: &mut postgres::Client) {
     client.execute(&UserV1::schema().create_sql(None), &[]).unwrap();
     client
         .execute(
@@ -454,15 +456,19 @@ fn end_to_end_against_postgres() {
             &[],
         )
         .unwrap();
-
-    // Adopt: declare the current frontier by hand.
-    {
-        let mut runner = typemigrate::Runner::new(&mut client);
-        runner.ensure_ledger().unwrap();
-    }
+    typemigrate::Runner::new(client).ensure_ledger().unwrap();
     client
-        .execute("INSERT INTO _typemigrate_frontier (table_name, version) VALUES ('users', 'UserV1')", &[])
+        .execute(
+            "INSERT INTO _typemigrate_frontier (table_name, version) VALUES ('users', 'UserV1')",
+            &[],
+        )
         .unwrap();
+}
+
+#[test]
+fn end_to_end_against_postgres() {
+    let Some(mut client) = connect_and_reset("tm_e2e") else { return };
+    adopt_users_at_v1(&mut client);
 
     let graph = MigrationGraph::new(migrations! {
         up: [UserV2, UserV3, Address],
@@ -573,6 +579,107 @@ fn end_to_end_against_postgres() {
 
     let applied = typemigrate::Runner::new(&mut client).up(&graph2).unwrap();
     assert_eq!(applied, 0);
+}
+
+/// The down/re-up loop: revert the split step (plan shows addresses dragged
+/// along), verify the rejoin, apply it again — `up S, down S, up S` in the
+/// log with a stable step identity. Plus the selector edge cases.
+#[test]
+fn down_and_reapply_against_postgres() {
+    use typemigrate::{DownTo, Runner};
+
+    let Some(mut client) = connect_and_reset("tm_down") else { return };
+    adopt_users_at_v1(&mut client);
+
+    let graph = MigrationGraph::new(migrations! {
+        up: [UserV2, UserV3, Address],
+        down: [UserV2],
+    })
+    .unwrap();
+    assert_eq!(Runner::new(&mut client).up(&graph).unwrap(), 2);
+
+    // Plan one step down: the split unwinds BOTH users and addresses (one
+    // atomic step), restoring UserV2 — visible before execution.
+    {
+        let mut runner = Runner::new(&mut client);
+        let plan = runner.plan_down(&graph, DownTo::Steps(1)).unwrap();
+        assert_eq!(plan.entries.len(), 1);
+        assert_eq!(plan.entries[0].reverts.len(), 2);
+        assert_eq!(plan.entries[0].restores, vec![table_ref::<UserV2>()]);
+        assert_eq!(runner.run_down(&graph, &plan).unwrap(), 1);
+    }
+
+    // users is back at V2: address column rejoined from the fan-out rows.
+    let stmt = client.prepare("SELECT * FROM users").unwrap();
+    let columns: Vec<&str> = stmt.columns().iter().map(|c| c.name()).collect();
+    assert_eq!(columns, vec!["id", "full_name", "address"]);
+    let users = client.query("SELECT id, address FROM users ORDER BY id", &[]).unwrap();
+    let addresses: Vec<Option<String>> = users.iter().map(|r| r.get("address")).collect();
+    assert_eq!(
+        addresses,
+        vec![
+            Some("12 Analytical Row\nLondon".to_string()),
+            Some("1 Compiler Way".to_string()),
+            // Alan's forward-migrated empty address filtered to zero rows;
+            // the down's Matched(_, []) arm restores None — accepted loss,
+            // written in the down impl.
+            None,
+        ]
+    );
+    let gone: Option<String> =
+        client.query_one("SELECT to_regclass('tm_down.addresses')::text", &[]).unwrap().get(0);
+    assert_eq!(gone, None, "addresses dropped by the down");
+    let frontier: Vec<(String, String)> = client
+        .query("SELECT table_name, version FROM _typemigrate_frontier ORDER BY table_name", &[])
+        .unwrap()
+        .iter()
+        .map(|r| (r.get("table_name"), r.get("version")))
+        .collect();
+    assert_eq!(frontier, vec![("users".to_string(), "UserV2".to_string())]);
+
+    // History is append-only: up, up, down.
+    let log: Vec<String> = client
+        .query("SELECT direction FROM _typemigrate_log ORDER BY seq", &[])
+        .unwrap()
+        .iter()
+        .map(|r| r.get("direction"))
+        .collect();
+    assert_eq!(log, vec!["up", "up", "down"]);
+
+    // Re-apply: same step, same identity (code_hash is not identity), so the
+    // dev loop "down, fix the code, up" leaves a clean linear history.
+    assert_eq!(Runner::new(&mut client).up(&graph).unwrap(), 1);
+    let count: i64 =
+        client.query_one("SELECT count(*) FROM addresses", &[]).unwrap().get(0);
+    assert_eq!(count, 3);
+    let step_ids: Vec<String> = client
+        .query("SELECT step_id FROM _typemigrate_log ORDER BY seq", &[])
+        .unwrap()
+        .iter()
+        .map(|r| r.get("step_id"))
+        .collect();
+    assert_eq!(step_ids.len(), 4);
+    assert_eq!(step_ids[1], step_ids[2], "down mirrors the same step id");
+    assert_eq!(step_ids[1], step_ids[3], "re-applied step keeps its identity");
+
+    // Selector edge cases.
+    let mut runner = Runner::new(&mut client);
+    // Table selector resolves the chain walk to the same single step.
+    let plan =
+        runner.plan_down(&graph, DownTo::Table { table: "users", version: "UserV2" }).unwrap();
+    assert_eq!(plan.entries.len(), 1);
+    // LastRun = the re-applied split.
+    let plan = runner.plan_down(&graph, DownTo::LastRun).unwrap();
+    assert_eq!(plan.entries.len(), 1);
+    // Walking to V1 needs the V1->V2 step, which has no down: refused, named.
+    let err = runner
+        .plan_down(&graph, DownTo::Table { table: "users", version: "UserV1" })
+        .unwrap_err();
+    assert!(err.message().contains("UserV1"), "{err}");
+    assert!(err.message().contains("reverse coverage"), "{err}");
+    // More steps than history holds: refused.
+    let err = runner.plan_down(&graph, DownTo::Steps(5)).unwrap_err();
+    assert!(err.message().contains("only 2"), "{err}");
 }
 
 #[test]

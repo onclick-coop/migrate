@@ -2,19 +2,66 @@
 //! transaction. Synchronous (`postgres`, the blocking wrapper over
 //! tokio-postgres) — migrations are a batch job; async buys nothing and
 //! would infect the type-erased `RunFn` signatures.
+//!
+//! Direction asymmetry (settled 2026-07-02): `up`'s target is implicit — the
+//! graph is the source of truth for "desired", so pending = walk the whole
+//! forward DAG. `down`'s target is a point in *history*, which lives in the
+//! log, so downs are log-driven with graph assistance: a [`DownTo`] selector
+//! resolves to a dependency-closed set of currently-applied steps, executed
+//! in reverse log order. Plan ([`Runner::plan_down`]) and execution
+//! ([`Runner::run_down`]) are split so dragged-along tables and blocking
+//! irreversible steps are visible before anything runs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use postgres::Client;
 
 use crate::edge::{StepContext, shadow_name};
 use crate::error::MigrateError;
-use crate::graph::{MigrationGraph, Step};
+use crate::graph::{MigrationGraph, Step, StepId};
 use crate::ledger::{DEFAULT_PREFIX, frontier_ddl, log_ddl};
+use crate::source::TableRef;
 
 /// Fixed key for `pg_advisory_lock`, held for the whole run so concurrent
 /// instances cannot race the swap.
 pub const ADVISORY_LOCK_KEY: i64 = 0x7479_7065_6d69_6772; // "typemigr"
+
+/// Selector for a down walk: which point in history to return to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownTo<'a> {
+    /// Undo the last `n` currently-applied steps, in reverse log order.
+    /// (A log suffix is always dependency-closed: dependents can only have
+    /// been applied later.)
+    Steps(usize),
+    /// Revert every step applied by the most recent `up()` run that is
+    /// still in effect.
+    LastRun,
+    /// Walk one table's chain back to a named version. Steps are atomic, so
+    /// other tables produced by the same steps are dragged along — the plan
+    /// makes that visible before execution.
+    Table { table: &'a str, version: &'a str },
+}
+
+/// One step of a down plan, in execution order (most recent first).
+#[derive(Debug, Clone)]
+pub struct PlannedDown {
+    /// Index into [`MigrationGraph::steps`].
+    pub step: usize,
+    pub step_id: StepId,
+    /// Log seq of the latest `up` row for this step.
+    pub seq: i64,
+    /// Current versions this down consumes (the forward step's targets).
+    pub reverts: Vec<TableRef>,
+    /// Versions this down reconstructs (the forward step's sources).
+    pub restores: Vec<TableRef>,
+}
+
+/// An inspectable, validated down plan: every entry is reversible, and the
+/// set is dependency-closed. Execute with [`Runner::run_down`].
+#[derive(Debug, Clone, Default)]
+pub struct DownPlan {
+    pub entries: Vec<PlannedDown>,
+}
 
 pub struct Runner<'a> {
     client: &'a mut Client,
@@ -36,14 +83,22 @@ impl<'a> Runner<'a> {
     /// order. Fresh DB = empty frontier = replay everything from the roots.
     /// Returns the number of steps applied.
     pub fn up(&mut self, graph: &MigrationGraph) -> Result<usize, MigrateError> {
+        self.locked(|runner| runner.up_locked(graph))
+    }
+
+    fn locked<T>(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> Result<T, MigrateError>,
+    ) -> Result<T, MigrateError> {
         self.client.query("SELECT pg_advisory_lock($1)", &[&ADVISORY_LOCK_KEY])?;
-        let result = self.up_locked(graph);
+        let result = body(self);
         self.client.query("SELECT pg_advisory_unlock($1)", &[&ADVISORY_LOCK_KEY])?;
         result
     }
 
     fn up_locked(&mut self, graph: &MigrationGraph) -> Result<usize, MigrateError> {
         self.ensure_ledger()?;
+        let run_id = self.next_run_id()?;
         let mut frontier = self.frontier()?;
 
         // Genesis: roots whose physical table has no frontier entry yet are
@@ -85,7 +140,7 @@ impl<'a> Runner<'a> {
             if !pending {
                 continue;
             }
-            self.run_step(graph, step)?;
+            self.run_step_up(graph, step, run_id)?;
             for dropped in &step.drops {
                 frontier.remove(*dropped);
             }
@@ -97,12 +152,230 @@ impl<'a> Runner<'a> {
         Ok(applied)
     }
 
-    /// Walk down `steps` steps in reverse log order.
-    pub fn down(&mut self, _graph: &MigrationGraph, _steps: usize) -> Result<usize, MigrateError> {
-        // TODO(v1-runner): reverse walk — refuse past a step with
-        // `reversible == false`; APPEND `down` rows to the log (history is
-        // never deleted). Needs the Grouped merge-join for fan-out downs.
-        todo!("runner: down")
+    /// Resolve a [`DownTo`] selector against the log and the graph into a
+    /// validated plan. Read-only; fails (rather than returning a partial
+    /// plan) if any required step is irreversible, missing from the current
+    /// graph, or the selection cannot be dependency-closed.
+    pub fn plan_down(
+        &mut self,
+        graph: &MigrationGraph,
+        to: DownTo<'_>,
+    ) -> Result<DownPlan, MigrateError> {
+        self.ensure_ledger()?;
+        let steps = graph.steps();
+
+        // Currently applied = the step's latest log row is an `up`.
+        let rows = self.client.query(
+            &format!(
+                "SELECT DISTINCT ON (step_id) step_id, seq, direction, run_id \
+                 FROM {}_log ORDER BY step_id, seq DESC",
+                self.ledger_prefix
+            ),
+            &[],
+        )?;
+        let mut applied: Vec<(String, i64, i64)> = rows
+            .iter()
+            .filter(|r| r.get::<_, String>("direction") == "up")
+            .map(|r| (r.get("step_id"), r.get("seq"), r.get("run_id")))
+            .collect();
+        applied.sort_by_key(|(_, seq, _)| std::cmp::Reverse(*seq)); // reverse log order
+        let applied_seq: HashMap<&str, i64> =
+            applied.iter().map(|(id, seq, _)| (id.as_str(), *seq)).collect();
+        let step_of_id: HashMap<&str, usize> =
+            steps.iter().enumerate().map(|(i, s)| (s.id.0.as_str(), i)).collect();
+
+        let resolve = |id: &str| -> Result<usize, MigrateError> {
+            step_of_id.get(id).copied().ok_or_else(|| {
+                MigrateError::new(format!(
+                    "step `{id}` is applied in the log but does not exist in the current graph"
+                ))
+            })
+        };
+
+        // --- Selection.
+        let mut selected: Vec<usize> = Vec::new();
+        match to {
+            DownTo::Steps(n) => {
+                if n > applied.len() {
+                    return Err(MigrateError::new(format!(
+                        "cannot walk down {n} steps: only {} currently applied",
+                        applied.len()
+                    )));
+                }
+                for (id, _, _) in applied.iter().take(n) {
+                    selected.push(resolve(id)?);
+                }
+            }
+            DownTo::LastRun => {
+                let Some(last_run) = applied.iter().map(|(_, _, run)| *run).max() else {
+                    return Err(MigrateError::new("no applied steps to revert"));
+                };
+                for (id, _, run) in &applied {
+                    if *run == last_run {
+                        selected.push(resolve(id)?);
+                    }
+                }
+            }
+            DownTo::Table { table, version } => {
+                let frontier = self.frontier()?;
+                let mut selected_set: HashSet<usize> = HashSet::new();
+                let mut current = frontier
+                    .get(table)
+                    .ok_or_else(|| {
+                        MigrateError::new(format!("table `{table}` has no frontier entry"))
+                    })?
+                    .clone();
+                while current != version {
+                    let producer = steps
+                        .iter()
+                        .position(|s| {
+                            s.targets.iter().any(|t| t.table == table && t.version == current)
+                        })
+                        .ok_or_else(|| {
+                            MigrateError::new(format!(
+                                "no step in the graph produces `{table}` at version `{current}` \
+                                 — cannot walk back to `{version}`"
+                            ))
+                        })?;
+                    // Everything that consumed this step's outputs unwinds
+                    // first (dependency closure over applied steps).
+                    let mut stack = vec![producer];
+                    while let Some(si) = stack.pop() {
+                        if selected_set.contains(&si) {
+                            continue;
+                        }
+                        let deps: Vec<usize> = steps[si]
+                            .targets
+                            .iter()
+                            .filter_map(|t| {
+                                steps.iter().position(|s2| {
+                                    s2.sources.iter().any(|src| src.version == t.version)
+                                        && applied_seq.contains_key(s2.id.0.as_str())
+                                })
+                            })
+                            .filter(|sj| !selected_set.contains(sj))
+                            .collect();
+                        if deps.is_empty() {
+                            selected_set.insert(si);
+                            selected.push(si);
+                        } else {
+                            stack.push(si);
+                            stack.extend(deps);
+                        }
+                    }
+                    current = match steps[producer].sources.iter().find(|s| s.table == table) {
+                        Some(source) => source.version.to_string(),
+                        None => {
+                            return Err(MigrateError::new(format!(
+                                "step [{}] created `{table}`; there is no version `{version}` \
+                                 below it to walk back to",
+                                step_label(&steps[producer].sources)
+                            )));
+                        }
+                    };
+                }
+            }
+        }
+
+        // --- Assemble, then validate uniformly.
+        let mut entries: Vec<PlannedDown> = selected
+            .into_iter()
+            .map(|si| {
+                let step = &steps[si];
+                let seq =
+                    *applied_seq.get(step.id.0.as_str()).ok_or_else(|| {
+                        MigrateError::new(format!(
+                            "step [{}] is not currently applied",
+                            step_label(&step.sources)
+                        ))
+                    })?;
+                if !step.reversible {
+                    return Err(MigrateError::new(format!(
+                        "step [{}] cannot be walked down: it has no (full) reverse coverage",
+                        step_label(&step.sources)
+                    )));
+                }
+                Ok(PlannedDown {
+                    step: si,
+                    step_id: step.id.clone(),
+                    seq,
+                    reverts: step.targets.clone(),
+                    restores: step.sources.clone(),
+                })
+            })
+            .collect::<Result<_, MigrateError>>()?;
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.seq));
+
+        // Simulate the unwind against the live frontier: catches selections
+        // that aren't dependency-closed, whatever the selector.
+        let mut sim = self.frontier()?;
+        for entry in &entries {
+            let step = &steps[entry.step];
+            for t in &step.targets {
+                if sim.get(t.table).map(String::as_str) != Some(t.version) {
+                    return Err(MigrateError::new(format!(
+                        "plan is not dependency-closed (or state changed): expected `{}` at \
+                         version `{}` when unwinding step [{}]",
+                        t.table,
+                        t.version,
+                        step_label(&step.sources)
+                    )));
+                }
+            }
+            for created in &step.creates {
+                sim.remove(*created);
+            }
+            for source in &step.sources {
+                sim.insert(source.table.to_string(), source.version.to_string());
+            }
+        }
+
+        Ok(DownPlan { entries })
+    }
+
+    /// Execute a plan from [`Runner::plan_down`]: advisory lock, then each
+    /// planned step in reverse log order (one transaction each), appending
+    /// `down` rows to the log — history is never deleted. Re-validates
+    /// against the live frontier, so a stale plan fails instead of
+    /// corrupting.
+    pub fn run_down(
+        &mut self,
+        graph: &MigrationGraph,
+        plan: &DownPlan,
+    ) -> Result<usize, MigrateError> {
+        self.locked(|runner| runner.run_down_locked(graph, plan))
+    }
+
+    fn run_down_locked(
+        &mut self,
+        graph: &MigrationGraph,
+        plan: &DownPlan,
+    ) -> Result<usize, MigrateError> {
+        self.ensure_ledger()?;
+        let run_id = self.next_run_id()?;
+        let mut frontier = self.frontier()?;
+        let mut reverted = 0;
+        for entry in &plan.entries {
+            let step = &graph.steps()[entry.step];
+            for t in &step.targets {
+                if frontier.get(t.table).map(String::as_str) != Some(t.version) {
+                    return Err(MigrateError::new(format!(
+                        "database state changed since the plan was made: expected `{}` at \
+                         version `{}`",
+                        t.table, t.version
+                    )));
+                }
+            }
+            self.run_step_down(graph, step, run_id)?;
+            for created in &step.creates {
+                frontier.remove(*created);
+            }
+            for source in &step.sources {
+                frontier.insert(source.table.to_string(), source.version.to_string());
+            }
+            reverted += 1;
+        }
+        Ok(reverted)
     }
 
     pub fn ensure_ledger(&mut self) -> Result<(), MigrateError> {
@@ -113,13 +386,22 @@ impl<'a> Runner<'a> {
 
     /// Current frontier vector: physical table -> version id.
     pub fn frontier(&mut self) -> Result<HashMap<String, String>, MigrateError> {
-        let rows = self
-            .client
-            .query(&format!("SELECT table_name, version FROM {}_frontier", self.ledger_prefix), &[])?;
+        let rows = self.client.query(
+            &format!("SELECT table_name, version FROM {}_frontier", self.ledger_prefix),
+            &[],
+        )?;
         Ok(rows.iter().map(|r| (r.get("table_name"), r.get("version"))).collect())
     }
 
-    /// One atomic step, one transaction:
+    fn next_run_id(&mut self) -> Result<i64, MigrateError> {
+        let row = self.client.query_one(
+            &format!("SELECT COALESCE(MAX(run_id), 0) + 1 FROM {}_log", self.ledger_prefix),
+            &[],
+        )?;
+        Ok(row.get(0))
+    }
+
+    /// One atomic forward step, one transaction:
     /// 1. `CREATE TABLE <target>__next` per edge target
     /// 2. run every edge (cursor over sources, `migrate` per unit, insert
     ///    into shadows)
@@ -130,7 +412,12 @@ impl<'a> Runner<'a> {
     /// Crash recovery is deliberately dumb in v1: an uncommitted transaction
     /// vanishes entirely (shadows included), canonical data untouched —
     /// restart the step.
-    fn run_step(&mut self, graph: &MigrationGraph, step: &Step) -> Result<(), MigrateError> {
+    fn run_step_up(
+        &mut self,
+        graph: &MigrationGraph,
+        step: &Step,
+        run_id: i64,
+    ) -> Result<(), MigrateError> {
         let mut txn = self.client.transaction()?;
 
         for &ei in &step.edges {
@@ -165,15 +452,16 @@ impl<'a> Runner<'a> {
 
         // Ledger: append the log row and materialize the new frontier in the
         // same transaction, so neither can drift from the data.
-        let edges_json = edges_json(graph, step);
+        let edges_json = edges_json(graph, &step.edges);
         txn.execute(
             &format!(
-                "INSERT INTO {}_log (step_id, direction, edges, code_hash, status, started_at, finished_at) \
-                 VALUES ($1, 'up', $2::text::jsonb, '', 'applied', now(), now())",
+                "INSERT INTO {}_log (step_id, run_id, direction, edges, code_hash, status, \
+                 started_at, finished_at) \
+                 VALUES ($1, $2, 'up', $3::text::jsonb, '', 'applied', now(), now())",
                 self.ledger_prefix
             ),
             // TODO(v1): code_hash is empty until body hashing lands.
-            &[&step.id.0, &edges_json],
+            &[&step.id.0, &run_id, &edges_json],
         )?;
         for dropped in &step.drops {
             txn.execute(
@@ -195,16 +483,96 @@ impl<'a> Runner<'a> {
         txn.commit()?;
         Ok(())
     }
+
+    /// One atomic down step: the mirror of [`Runner::run_step_up`]. Reverse
+    /// edges rebuild the forward step's sources in shadows; the swap
+    /// restores them; the forward step's `creates` are dropped (they cease
+    /// to exist below this step) and its `drops` come back via the reverse
+    /// coverage rule. A `down` row is APPENDED to the log.
+    fn run_step_down(
+        &mut self,
+        graph: &MigrationGraph,
+        step: &Step,
+        run_id: i64,
+    ) -> Result<(), MigrateError> {
+        let mut txn = self.client.transaction()?;
+
+        for &ri in &step.reverse_edges {
+            let schema = (graph.edges()[ri].schema)();
+            txn.execute(&schema.create_sql(Some(&shadow_name(schema.table))), &[])?;
+        }
+
+        {
+            let mut cx = StepContext { txn: &mut txn };
+            for &ri in &step.reverse_edges {
+                (graph.edges()[ri].run)(&mut cx)?;
+            }
+        }
+
+        // Swap back: restore every source table. A source that the forward
+        // step rewrote (same NAME among targets) currently exists and is
+        // dropped first; a source the forward step dropped does not, so the
+        // shadow renames straight into place.
+        let target_tables: HashSet<&str> = step.targets.iter().map(|t| t.table).collect();
+        for source in &step.sources {
+            if target_tables.contains(source.table) {
+                txn.execute(&format!("DROP TABLE \"{}\"", source.table), &[])?;
+            }
+            txn.execute(
+                &format!(
+                    "ALTER TABLE \"{}\" RENAME TO \"{}\"",
+                    shadow_name(source.table),
+                    source.table
+                ),
+                &[],
+            )?;
+        }
+        for created in &step.creates {
+            txn.execute(&format!("DROP TABLE \"{created}\""), &[])?;
+        }
+
+        let edges_json = edges_json(graph, &step.reverse_edges);
+        txn.execute(
+            &format!(
+                "INSERT INTO {}_log (step_id, run_id, direction, edges, code_hash, status, \
+                 started_at, finished_at) \
+                 VALUES ($1, $2, 'down', $3::text::jsonb, '', 'applied', now(), now())",
+                self.ledger_prefix
+            ),
+            &[&step.id.0, &run_id, &edges_json],
+        )?;
+        for created in &step.creates {
+            txn.execute(
+                &format!("DELETE FROM {}_frontier WHERE table_name = $1", self.ledger_prefix),
+                &[created],
+            )?;
+        }
+        for source in &step.sources {
+            txn.execute(
+                &format!(
+                    "INSERT INTO {}_frontier (table_name, version) VALUES ($1, $2) \
+                     ON CONFLICT (table_name) DO UPDATE SET version = EXCLUDED.version",
+                    self.ledger_prefix
+                ),
+                &[&source.table, &source.version],
+            )?;
+        }
+
+        txn.commit()?;
+        Ok(())
+    }
 }
 
-fn edges_json(graph: &MigrationGraph, step: &Step) -> String {
-    let entries: Vec<String> = step
-        .edges
+fn step_label(sources: &[TableRef]) -> String {
+    sources.iter().map(|s| s.version).collect::<Vec<_>>().join("+")
+}
+
+fn edges_json(graph: &MigrationGraph, edge_indices: &[usize]) -> String {
+    let entries: Vec<String> = edge_indices
         .iter()
         .map(|&ei| {
             let e = &graph.edges()[ei];
-            let from: Vec<String> =
-                e.from.iter().map(|f| format!("\"{}\"", f.version)).collect();
+            let from: Vec<String> = e.from.iter().map(|f| format!("\"{}\"", f.version)).collect();
             format!("{{\"from\":[{}],\"to\":\"{}\"}}", from.join(","), e.to.version)
         })
         .collect();

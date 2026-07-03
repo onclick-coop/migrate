@@ -14,6 +14,7 @@ pub fn log_ddl(prefix: &str) -> String {
         "CREATE TABLE IF NOT EXISTS {prefix}_log (\n\
          \x20   seq        BIGSERIAL PRIMARY KEY,\n\
          \x20   step_id    TEXT NOT NULL,\n\
+         \x20   run_id     BIGINT NOT NULL,\n\
          \x20   direction  TEXT NOT NULL,\n\
          \x20   edges      JSONB NOT NULL,\n\
          \x20   code_hash  TEXT NOT NULL,\n\
@@ -70,6 +71,9 @@ impl StepStatus {
 pub struct LogRow {
     pub seq: i64,
     pub step_id: StepId,
+    /// Which runner invocation applied this row (per-invocation counter) —
+    /// deploy boundaries for `DownTo::LastRun`.
+    pub run_id: i64,
     pub direction: Direction,
     /// JSON description of the step's edges.
     pub edges: String,

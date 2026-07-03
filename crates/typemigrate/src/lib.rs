@@ -33,7 +33,7 @@ pub use graph::{GraphError, MigrationGraph, Step, StepId};
 pub use migrate::{Migrate, MigrateDown};
 pub use row::{FromRow, ToRow};
 pub use rows::IntoRows;
-pub use runner::Runner;
+pub use runner::{DownPlan, DownTo, PlannedDown, Runner};
 pub use source::{Grouped, Source, TableRef, table_ref};
 pub use table::{AsSqlKind, ColumnDef, Json, Keyed, Schema, SqlKind, Table};
 
