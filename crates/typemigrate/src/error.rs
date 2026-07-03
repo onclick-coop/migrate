@@ -1,0 +1,28 @@
+use std::fmt;
+
+/// Error raised from inside a `migrate` body (via the `Result` impls of
+/// [`IntoRows`](crate::IntoRows)) or by the runner. Aborting a step with this
+/// error rolls back the step's transaction — it is the first-class way to
+/// assert a data invariant (e.g. "orphans cannot exist, I have an FK").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrateError {
+    message: String,
+}
+
+impl MigrateError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self { message: message.into() }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for MigrateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "migration error: {}", self.message)
+    }
+}
+
+impl std::error::Error for MigrateError {}

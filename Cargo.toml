@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/typemigrate", "crates/typemigrate-derive"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+typemigrate-derive = { path = "crates/typemigrate-derive", version = "0.1.0" }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+tokio-postgres = "0.7"

@@ -1,0 +1,52 @@
+//! Where migrated rows come from: a single version struct, or a total group
+//! join of two.
+
+use crate::table::Table;
+
+/// Static identity of a source/target table: (physical name, version id).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TableRef {
+    pub table: &'static str,
+    pub version: &'static str,
+}
+
+pub fn table_ref<T: Table>() -> TableRef {
+    TableRef { table: T::NAME, version: T::VERSION_ID }
+}
+
+/// A `Migrate::From` source. Implemented for each version struct by
+/// `#[derive(Table)]` (deliberately per-type, not blanket — see the coherence
+/// notes in PLAN.md), and for [`Grouped`] joins of two version structs. Each
+/// table it reports becomes one in-edge in the migration graph.
+// TODO(v1-runner): decoding rows/groups from the wire lives here eventually.
+pub trait Source {
+    fn tables() -> Vec<TableRef>;
+}
+
+/// Total group join of a driver `A` and its children `B`, delivered one group
+/// per `migrate` call. This is the *only* grouped shape: every row of both
+/// tables reaches developer code, so the runner has no loss policy — join
+/// "kinds" are match arms, and any data loss is an explicit line of code.
+///
+/// - full outer join: handle both arms productively
+/// - left join: `Orphans(_) => None`
+/// - "orphans are impossible (FK)": `Orphans(b) => Err(MigrateError::new(..))`
+///
+/// The join key is declared on the `Migrate` impl as
+/// `type On = Eq<a::col, b::col>` — a column, never a closure, because the
+/// streaming merge-join pushes `ORDER BY <key>` to Postgres and holds only
+/// one group in memory at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Grouped<A, B> {
+    /// An `A` row with its matching children (possibly zero).
+    Matched(A, Vec<B>),
+    /// `B` rows whose key matched no `A` row. Always non-empty — the
+    /// impossible `(no driver, no children)` state is unrepresentable.
+    Orphans(Vec<B>),
+}
+
+impl<A: Table, B: Table> Source for Grouped<A, B> {
+    fn tables() -> Vec<TableRef> {
+        vec![table_ref::<A>(), table_ref::<B>()]
+    }
+}

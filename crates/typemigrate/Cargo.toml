@@ -1,0 +1,12 @@
+[package]
+name = "typemigrate"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["derive"]
+derive = ["dep:typemigrate-derive"]
+
+[dependencies]
+typemigrate-derive = { workspace = true, optional = true }
+tokio-postgres = { workspace = true }
