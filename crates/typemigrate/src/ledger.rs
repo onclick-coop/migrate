@@ -90,9 +90,35 @@ pub struct FrontierRow {
     pub version: String,
 }
 
-/// Stable step identity: hash of (from versions, sorted target versions).
-pub fn step_id(_from_versions: &[&str], _target_versions: &[&str]) -> StepId {
-    // TODO(v1): pick a stable hash (std's DefaultHasher is not stable across
-    // releases, so it cannot be persisted in the ledger).
-    todo!("stable step-id hash")
+/// Stable step identity: hash of (sorted from versions, sorted target
+/// versions). Persisted in the ledger, so it must be stable across processes,
+/// platforms, and Rust releases — hence hand-rolled FNV-1a 64 rather than
+/// std's `DefaultHasher` (whose output is deliberately unstable).
+pub fn step_id(from_versions: &[&str], target_versions: &[&str]) -> StepId {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    fn eat(mut hash: u64, bytes: &[u8]) -> u64 {
+        const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        hash
+    }
+
+    let mut from = from_versions.to_vec();
+    from.sort_unstable();
+    let mut targets = target_versions.to_vec();
+    targets.sort_unstable();
+
+    let mut hash = FNV_OFFSET;
+    for v in from {
+        hash = eat(hash, v.as_bytes());
+        hash = eat(hash, &[0x1f]); // unit separator: ("ab","c") != ("a","bc")
+    }
+    hash = eat(hash, &[0x1e]); // record separator between from and targets
+    for v in targets {
+        hash = eat(hash, v.as_bytes());
+        hash = eat(hash, &[0x1f]);
+    }
+    StepId(format!("{hash:016x}"))
 }

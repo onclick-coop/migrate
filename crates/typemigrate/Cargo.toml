@@ -9,4 +9,4 @@ derive = ["dep:typemigrate-derive"]
 
 [dependencies]
 typemigrate-derive = { workspace = true, optional = true }
-tokio-postgres = { workspace = true }
+postgres = { workspace = true }

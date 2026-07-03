@@ -27,6 +27,44 @@ pub struct Schema {
     pub columns: Vec<ColumnDef>,
 }
 
+impl SqlKind {
+    pub fn sql(self) -> &'static str {
+        match self {
+            Self::Boolean => "BOOLEAN",
+            Self::Integer => "INTEGER",
+            Self::BigInt => "BIGINT",
+            Self::DoublePrecision => "DOUBLE PRECISION",
+            Self::Text => "TEXT",
+            Self::TimestampTz => "TIMESTAMPTZ",
+            Self::Jsonb => "JSONB",
+        }
+    }
+}
+
+impl Schema {
+    /// `CREATE TABLE` DDL, optionally under another physical name (the
+    /// runner builds shadow tables as `<name>__next`).
+    pub fn create_sql(&self, name: Option<&str>) -> String {
+        let name = name.unwrap_or(self.table);
+        let columns = self
+            .columns
+            .iter()
+            .map(|c| {
+                let mut def = format!("\"{}\" {}", c.name, c.kind.sql());
+                if !c.nullable {
+                    def.push_str(" NOT NULL");
+                }
+                if c.primary_key {
+                    def.push_str(" PRIMARY KEY");
+                }
+                def
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("CREATE TABLE \"{name}\" ({columns})")
+    }
+}
+
 /// A versioned table definition (e.g. `UserV1`, `UserV2`). One physical table
 /// (`NAME`) is shared by all of its version structs; exactly one version is
 /// current at a time (tracked per table by the ledger frontier).

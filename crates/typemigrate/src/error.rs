@@ -26,3 +26,9 @@ impl fmt::Display for MigrateError {
 }
 
 impl std::error::Error for MigrateError {}
+
+impl From<postgres::Error> for MigrateError {
+    fn from(err: postgres::Error) -> Self {
+        Self::new(err.to_string())
+    }
+}

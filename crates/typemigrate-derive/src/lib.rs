@@ -90,11 +90,15 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
     let mut column_defs = Vec::new();
     let mut markers = Vec::new();
+    let mut decoders = Vec::new();
+    let mut value_refs = Vec::new();
     for field in fields {
         let field_ident = field.ident.as_ref().expect("named field");
         let column_name = field_ident.to_string();
         let ty = &field.ty;
         let is_key = field.attrs.iter().any(|a| a.path().is_ident("key"));
+        decoders.push(quote! { #field_ident: row.try_get(#column_name)? });
+        value_refs.push(quote! { &self.#field_ident });
 
         column_defs.push(quote! {
             ::typemigrate::ColumnDef {
@@ -134,6 +138,36 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         impl ::typemigrate::Source for #ident {
             fn tables() -> ::std::vec::Vec<::typemigrate::TableRef> {
                 ::std::vec![::typemigrate::table_ref::<#ident>()]
+            }
+            fn schemas() -> ::std::vec::Vec<fn() -> ::typemigrate::Schema> {
+                ::std::vec![<#ident as ::typemigrate::Table>::schema]
+            }
+        }
+
+        impl ::typemigrate::FromRow for #ident {
+            fn from_row(row: &::typemigrate::postgres::Row) -> ::std::result::Result<Self, ::typemigrate::MigrateError> {
+                ::std::result::Result::Ok(Self { #(#decoders),* })
+            }
+        }
+
+        impl ::typemigrate::ToRow for #ident {
+            fn values(&self) -> ::std::vec::Vec<&(dyn ::typemigrate::postgres::types::ToSql + ::std::marker::Sync)> {
+                ::std::vec![ #(#value_refs),* ]
+            }
+        }
+
+        impl ::typemigrate::FetchRows for #ident {
+            fn open(
+                cx: &mut ::typemigrate::StepContext<'_, '_>,
+                cursor: &str,
+            ) -> ::std::result::Result<(), ::typemigrate::MigrateError> {
+                ::typemigrate::open_single_source::<#ident>(cx, cursor)
+            }
+            fn fetch_chunk(
+                cx: &mut ::typemigrate::StepContext<'_, '_>,
+                cursor: &str,
+            ) -> ::std::result::Result<::std::vec::Vec<Self>, ::typemigrate::MigrateError> {
+                ::typemigrate::fetch_single_source_chunk::<#ident>(cx, cursor)
             }
         }
 

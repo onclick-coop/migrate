@@ -1,7 +1,7 @@
 //! Where migrated rows come from: a single version struct, or a total group
 //! join of two.
 
-use crate::table::Table;
+use crate::table::{Schema, Table};
 
 /// Static identity of a source/target table: (physical name, version id).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,9 +18,12 @@ pub fn table_ref<T: Table>() -> TableRef {
 /// `#[derive(Table)]` (deliberately per-type, not blanket — see the coherence
 /// notes in PLAN.md), and for [`Grouped`] joins of two version structs. Each
 /// table it reports becomes one in-edge in the migration graph.
-// TODO(v1-runner): decoding rows/groups from the wire lives here eventually.
 pub trait Source {
     fn tables() -> Vec<TableRef>;
+    /// Schema constructor per table, parallel to [`Source::tables`]. Needed
+    /// because genesis roots are never edge *targets*, so this is the only
+    /// path by which the runner can learn a root's DDL.
+    fn schemas() -> Vec<fn() -> Schema>;
 }
 
 /// Total group join of a driver `A` and its children `B`, delivered one group
@@ -48,5 +51,8 @@ pub enum Grouped<A, B> {
 impl<A: Table, B: Table> Source for Grouped<A, B> {
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<A>(), table_ref::<B>()]
+    }
+    fn schemas() -> Vec<fn() -> Schema> {
+        vec![A::schema, B::schema]
     }
 }

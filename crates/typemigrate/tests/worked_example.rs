@@ -9,9 +9,43 @@
 //! ```
 
 use typemigrate::{
-    Column, ColumnDef, Eq, Grouped, IntoRows, JoinSpec, Migrate, MigrateDown, MigrateError,
-    MigrationGraph, Schema, Source, SqlKind, Table, TableRef, migrations, table_ref,
+    Column, ColumnDef, Eq, FetchRows, FromRow, Grouped, IntoRows, JoinSpec, Migrate, MigrateDown,
+    MigrateError, MigrationGraph, Schema, Source, SqlKind, StepContext, Table, TableRef, ToRow,
+    fetch_single_source_chunk, migrations, open_single_source, postgres, table_ref,
 };
+
+/// Row codecs — what `#[derive(Table)]` emits, hand-written here. One macro
+/// keeps the four structs' impls honest without a proc macro.
+macro_rules! row_codecs {
+    ($ty:ident { $($field:ident),+ $(,)? }) => {
+        impl FromRow for $ty {
+            fn from_row(row: &postgres::Row) -> Result<Self, MigrateError> {
+                Ok(Self { $($field: row.try_get(stringify!($field))?),+ })
+            }
+        }
+        impl ToRow for $ty {
+            fn values(&self) -> Vec<&(dyn postgres::types::ToSql + Sync)> {
+                vec![$(&self.$field),+]
+            }
+        }
+        impl FetchRows for $ty {
+            fn open(cx: &mut StepContext<'_, '_>, cursor: &str) -> Result<(), MigrateError> {
+                open_single_source::<$ty>(cx, cursor)
+            }
+            fn fetch_chunk(
+                cx: &mut StepContext<'_, '_>,
+                cursor: &str,
+            ) -> Result<Vec<Self>, MigrateError> {
+                fetch_single_source_chunk::<$ty>(cx, cursor)
+            }
+        }
+    };
+}
+
+row_codecs!(UserV1 { id, first_name, last_name, address });
+row_codecs!(UserV2 { id, full_name, address });
+row_codecs!(UserV3 { id, full_name });
+row_codecs!(Address { id, user_id, line });
 
 // ---------------------------------------------------------------------------
 // Version structs (nodes)
@@ -64,6 +98,9 @@ impl Source for UserV1 {
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<UserV1>()]
     }
+    fn schemas() -> Vec<fn() -> Schema> {
+        vec![UserV1::schema]
+    }
 }
 
 impl Table for UserV2 {
@@ -84,6 +121,9 @@ impl Source for UserV2 {
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<UserV2>()]
     }
+    fn schemas() -> Vec<fn() -> Schema> {
+        vec![UserV2::schema]
+    }
 }
 
 impl Table for UserV3 {
@@ -102,6 +142,9 @@ impl Table for UserV3 {
 impl Source for UserV3 {
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<UserV3>()]
+    }
+    fn schemas() -> Vec<fn() -> Schema> {
+        vec![UserV3::schema]
     }
 }
 
@@ -122,6 +165,9 @@ impl Table for Address {
 impl Source for Address {
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<Address>()]
+    }
+    fn schemas() -> Vec<fn() -> Schema> {
+        vec![Address::schema]
     }
 }
 
@@ -321,4 +367,131 @@ fn graph_builds_from_registered_edges() {
     })
     .expect("worked example graph must validate");
     assert_eq!(graph.edges().len(), 4);
+}
+
+/// End-to-end against a real Postgres. Skipped unless TYPEMIGRATE_TEST_DB is
+/// set (e.g. postgres://postgres:typemigrate@localhost:5433/postgres).
+/// Simulates *adoption*: the users table already exists at V1 with data, the
+/// frontier says so, and `up` carries it through both steps.
+#[test]
+fn end_to_end_against_postgres() {
+    let Ok(url) = std::env::var("TYPEMIGRATE_TEST_DB") else {
+        eprintln!("skipping end_to_end_against_postgres: TYPEMIGRATE_TEST_DB not set");
+        return;
+    };
+    let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    client
+        .batch_execute(
+            "DROP SCHEMA IF EXISTS tm_e2e CASCADE; CREATE SCHEMA tm_e2e; \
+             SET search_path TO tm_e2e;",
+        )
+        .unwrap();
+
+    // A pre-typemigrate database: V1 schema, live data.
+    client.execute(&UserV1::schema().create_sql(None), &[]).unwrap();
+    client
+        .execute(
+            "INSERT INTO users (id, first_name, last_name, address) VALUES \
+             (1, 'Ada', 'Lovelace', '12 Analytical Row\nLondon'), \
+             (2, 'Grace', 'Hopper', '1 Compiler Way'), \
+             (3, 'Alan', 'Turing', '')",
+            &[],
+        )
+        .unwrap();
+
+    // Adopt: declare the current frontier by hand.
+    {
+        let mut runner = typemigrate::Runner::new(&mut client);
+        runner.ensure_ledger().unwrap();
+    }
+    client
+        .execute("INSERT INTO _typemigrate_frontier (table_name, version) VALUES ('users', 'UserV1')", &[])
+        .unwrap();
+
+    let graph = MigrationGraph::new(migrations! {
+        up: [UserV2, UserV3, Address],
+        down: [UserV2],
+    })
+    .unwrap();
+
+    let applied = typemigrate::Runner::new(&mut client).up(&graph).unwrap();
+    assert_eq!(applied, 2, "both steps pending from UserV1");
+
+    // users is now V3: full_name derived, address column gone.
+    let stmt = client.prepare("SELECT * FROM users").unwrap();
+    let columns: Vec<&str> = stmt.columns().iter().map(|c| c.name()).collect();
+    assert_eq!(columns, vec!["id", "full_name"]);
+    let users = client.query("SELECT id, full_name FROM users ORDER BY id", &[]).unwrap();
+    let names: Vec<String> = users.iter().map(|r| r.get("full_name")).collect();
+    assert_eq!(names, vec!["Ada Lovelace", "Grace Hopper", "Alan Turing"]);
+
+    // addresses fanned out one row per non-empty line.
+    let addresses = client
+        .query("SELECT user_id, line FROM addresses ORDER BY id", &[])
+        .unwrap();
+    let lines: Vec<(i64, String)> =
+        addresses.iter().map(|r| (r.get("user_id"), r.get("line"))).collect();
+    assert_eq!(
+        lines,
+        vec![
+            (1, "12 Analytical Row".to_string()),
+            (1, "London".to_string()),
+            (2, "1 Compiler Way".to_string()),
+        ]
+    );
+
+    // Ledger: frontier moved, log appended.
+    let frontier = client
+        .query("SELECT table_name, version FROM _typemigrate_frontier ORDER BY table_name", &[])
+        .unwrap();
+    let frontier: Vec<(String, String)> =
+        frontier.iter().map(|r| (r.get("table_name"), r.get("version"))).collect();
+    assert_eq!(
+        frontier,
+        vec![
+            ("addresses".to_string(), "Address".to_string()),
+            ("users".to_string(), "UserV3".to_string()),
+        ]
+    );
+    let log = client
+        .query("SELECT direction, status FROM _typemigrate_log ORDER BY seq", &[])
+        .unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(log.iter().all(|r| {
+        r.get::<_, String>("direction") == "up" && r.get::<_, String>("status") == "applied"
+    }));
+
+    // Idempotent: nothing pending on a second run.
+    let applied = typemigrate::Runner::new(&mut client).up(&graph).unwrap();
+    assert_eq!(applied, 0);
+}
+
+#[test]
+fn graph_derives_steps_for_the_worked_example() {
+    let graph = MigrationGraph::new(migrations! {
+        up: [UserV2, UserV3, Address],
+        down: [UserV2],
+    })
+    .unwrap();
+
+    // UserV1 is the genesis root: created empty at the start of history.
+    assert_eq!(graph.roots().to_vec(), vec![table_ref::<UserV1>()]);
+
+    let steps = graph.steps();
+    assert_eq!(steps.len(), 2);
+
+    // Step 1: UserV1 -> UserV2. "users" already exists (root); no down.
+    assert_eq!(steps[0].sources, vec![table_ref::<UserV1>()]);
+    assert!(steps[0].creates.is_empty());
+    assert!(steps[0].drops.is_empty());
+    assert!(!steps[0].reversible);
+
+    // Step 2: the split. Creates "addresses", drops nothing, fully covered
+    // by the Grouped down.
+    assert_eq!(steps[1].sources, vec![table_ref::<UserV2>()]);
+    assert_eq!(steps[1].edges.len(), 2);
+    assert_eq!(steps[1].creates, vec!["addresses"]);
+    assert!(steps[1].drops.is_empty());
+    assert!(steps[1].reversible);
+    assert_eq!(steps[1].reverse_edges.len(), 1);
 }
