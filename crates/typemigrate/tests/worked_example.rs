@@ -9,10 +9,21 @@
 //! ```
 
 use typemigrate::{
-    Column, ColumnDef, Eq, FromRow, Grouped, IntoRows, JoinSpec, Migrate, MigrateDown,
-    MigrateError, MigrationGraph, Schema, Source, SqlKind, Table, TableRef, ToRow, migrations,
-    postgres, table_ref,
+    Column, ColumnDef, Entity, Eq, FromRow, Grouped, Id, IntoRows, JoinSpec, Migrate,
+    MigrateDown, MigrateError, MigrationGraph, Schema, Source, SqlKind, Table, TableRef, ToRow,
+    migrations, postgres, table_ref,
 };
+
+// Version-independent entities: ids are typed by these, not by version
+// structs (a user's identity outlives UserV1..V4).
+struct Users;
+impl Entity for Users {
+    type Raw = i64;
+}
+struct Addresses;
+impl Entity for Addresses {
+    type Raw = i64;
+}
 
 /// Row codecs — what `#[derive(Table)]` emits, hand-written here. One macro
 /// keeps the structs' impls honest without a proc macro.
@@ -42,7 +53,7 @@ row_codecs!(UserV4 { id, full_name, address_count });
 
 #[derive(Debug)]
 struct UserV1 {
-    id: i64,
+    id: Id<Users>,
     first_name: String,
     last_name: String,
     address: String,
@@ -50,22 +61,22 @@ struct UserV1 {
 
 #[derive(Debug)]
 struct UserV2 {
-    id: i64,
+    id: Id<Users>,
     full_name: String,
     address: Option<String>,
 }
 
 #[derive(Debug)]
 struct UserV3 {
-    id: i64,
+    id: Id<Users>,
     full_name: String,
 }
 
 #[derive(Debug)]
 struct Address {
     #[allow(dead_code)] // written to the DB, never read back in this example
-    id: i64,
-    user_id: i64,
+    id: Id<Addresses>,
+    user_id: Id<Users>,
     line: String,
 }
 
@@ -167,7 +178,7 @@ impl Source for Address {
 /// unregistered impls don't disturb the other tests' graphs.
 #[derive(Debug)]
 struct UserV4 {
-    id: i64,
+    id: Id<Users>,
     full_name: String,
     address_count: i64,
 }
@@ -202,7 +213,7 @@ mod user_v3 {
     pub(super) struct id;
     impl Column for id {
         type Table = UserV3;
-        type SqlType = i64;
+        type SqlType = Id<Users>;
         const NAME: &'static str = "id";
     }
     // #[key] field: the PK constraint is the compile-time uniqueness
@@ -215,7 +226,7 @@ mod address {
     pub(super) struct user_id;
     impl Column for user_id {
         type Table = Address;
-        type SqlType = i64;
+        type SqlType = Id<Users>;
         const NAME: &'static str = "user_id";
     }
 }
@@ -259,7 +270,7 @@ impl Migrate for Address {
             .map(|(idx, line)| Address {
                 // PK generation for fan-out rows is the one still-open v1
                 // decision (PLAN.md); deterministic placeholder for now.
-                id: row.id * 10 + idx as i64,
+                id: Id(row.id.0 * 10 + idx as i64),
                 user_id: row.id,
                 line: line.to_string(),
             })
@@ -313,7 +324,7 @@ impl Migrate for UserV4 {
 #[test]
 fn v1_to_v2_concatenates_names() {
     let out = UserV2::migrate(UserV1 {
-        id: 7,
+        id: Id(7),
         first_name: "Ada".into(),
         last_name: "Lovelace".into(),
         address: "12 Analytical Row".into(),
@@ -328,19 +339,19 @@ fn v1_to_v2_concatenates_names() {
 #[test]
 fn v2_to_address_fans_out_per_line() {
     let out = Address::migrate(UserV2 {
-        id: 7,
+        id: Id(7),
         full_name: "Ada Lovelace".into(),
         address: Some("12 Analytical Row\nLondon".into()),
     })
     .into_rows()
     .unwrap();
     assert_eq!(out.len(), 2);
-    assert!(out.iter().all(|a| a.user_id == 7));
+    assert!(out.iter().all(|a| a.user_id == Id(7)));
 }
 
 #[test]
 fn v2_to_address_filters_missing_addresses() {
-    let out = Address::migrate(UserV2 { id: 7, full_name: "Ada".into(), address: None })
+    let out = Address::migrate(UserV2 { id: Id(7), full_name: "Ada".into(), address: None })
         .into_rows()
         .unwrap();
     assert!(out.is_empty());
@@ -349,10 +360,10 @@ fn v2_to_address_filters_missing_addresses() {
 #[test]
 fn down_rejoins_users_and_addresses() {
     let out = UserV2::migrate_down(Grouped::Matched(
-        UserV3 { id: 7, full_name: "Ada Lovelace".into() },
+        UserV3 { id: Id(7), full_name: "Ada Lovelace".into() },
         vec![
-            Address { id: 70, user_id: 7, line: "12 Analytical Row".into() },
-            Address { id: 71, user_id: 7, line: "London".into() },
+            Address { id: Id(70), user_id: Id(7), line: "12 Analytical Row".into() },
+            Address { id: Id(71), user_id: Id(7), line: "London".into() },
         ],
     ))
     .into_rows()
@@ -364,8 +375,8 @@ fn down_rejoins_users_and_addresses() {
 #[test]
 fn down_orphans_abort_the_step() {
     let err = UserV2::migrate_down(Grouped::Orphans(vec![Address {
-        id: 99,
-        user_id: 404,
+        id: Id(99),
+        user_id: Id(404),
         line: "nowhere".into(),
     }]))
     .into_rows()

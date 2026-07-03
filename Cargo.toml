@@ -8,6 +8,7 @@ edition = "2024"
 
 [workspace.dependencies]
 typemigrate-derive = { path = "crates/typemigrate-derive", version = "0.1.0" }
+bytes = "1"
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }

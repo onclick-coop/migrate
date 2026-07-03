@@ -735,6 +735,7 @@ dependencies = [
 name = "typemigrate"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "postgres",
  "trybuild",
  "typemigrate-derive",

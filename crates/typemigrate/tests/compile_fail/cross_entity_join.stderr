@@ -1,0 +1,19 @@
+error[E0271]: type mismatch resolving `<venue_id as Column>::SqlType == Id<Countries>`
+  --> tests/compile_fail/cross_entity_join.rs:41:15
+   |
+41 |     type On = Eq<country::id, event::venue_id>;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<venue_id as Column>::SqlType == Id<Countries>`
+   |
+note: expected this to be `typemigrate::Id<Countries>`
+  --> tests/compile_fail/cross_entity_join.rs:28:15
+   |
+28 |     venue_id: Id<Venues>,
+   |               ^^^^^^^^^^
+   = note: expected struct `typemigrate::Id<Countries>`
+              found struct `typemigrate::Id<Venues>`
+   = note: required for `typemigrate::Eq<country::id, venue_id>` to implement `JoinSpec<Grouped<Country, Event>>`
+note: required by a bound in `typemigrate::Migrate::On`
+  --> src/migrate.rs
+   |
+   |     type On: JoinSpec<Self::From>;
+   |              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Migrate::On`

@@ -10,6 +10,7 @@
 
 pub mod column;
 pub mod edge;
+pub mod entity;
 pub mod error;
 pub mod fetch;
 pub mod graph;
@@ -26,6 +27,7 @@ pub use postgres;
 
 pub use column::{Column, Eq, JoinSpec, Unique};
 pub use edge::{EdgeColor, MigrationEdge, RunFn, StepContext, shadow_name};
+pub use entity::{Entity, Id};
 pub use error::MigrateError;
 pub use graph::{GraphError, MigrationGraph, Step, StepId};
 pub use migrate::{Migrate, MigrateDown};
