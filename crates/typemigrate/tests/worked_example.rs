@@ -581,6 +581,46 @@ fn end_to_end_against_postgres() {
     assert_eq!(applied, 0);
 }
 
+/// Opt-in throughput smoke (set TYPEMIGRATE_BULK=1 as well): 100k users
+/// through both steps = 300k rows written (V2, V3, addresses). Prints the
+/// wall time; run with `-- --nocapture`.
+#[test]
+fn bulk_throughput_against_postgres() {
+    if std::env::var("TYPEMIGRATE_BULK").is_err() {
+        eprintln!("skipping bulk_throughput_against_postgres: TYPEMIGRATE_BULK not set");
+        return;
+    }
+    let Some(mut client) = connect_and_reset("tm_bulk") else { return };
+    client.execute(&UserV1::schema().create_sql(None), &[]).unwrap();
+    client
+        .execute(
+            "INSERT INTO users (id, first_name, last_name, address) \
+             SELECT g, 'First' || g, 'Last' || g, g || ' Some Street' \
+             FROM generate_series(1, 100000) g",
+            &[],
+        )
+        .unwrap();
+    typemigrate::Runner::new(&mut client).ensure_ledger().unwrap();
+    client
+        .execute(
+            "INSERT INTO _typemigrate_frontier (table_name, version) VALUES ('users', 'UserV1')",
+            &[],
+        )
+        .unwrap();
+
+    let graph = MigrationGraph::new(migrations! {
+        up: [UserV2, UserV3, Address],
+        down: [UserV2],
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(typemigrate::Runner::new(&mut client).up(&graph).unwrap(), 2);
+    eprintln!("bulk up: 100k users -> V3 + addresses (300k rows written) in {:?}", start.elapsed());
+
+    let count: i64 = client.query_one("SELECT count(*) FROM addresses", &[]).unwrap().get(0);
+    assert_eq!(count, 100_000);
+}
+
 /// The down/re-up loop: revert the split step (plan shows addresses dragged
 /// along), verify the rejoin, apply it again — `up S, down S, up S` in the
 /// log with a stable step identity. Plus the selector edge cases.

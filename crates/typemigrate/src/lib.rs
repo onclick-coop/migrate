@@ -24,9 +24,12 @@ pub mod table;
 
 /// Re-exported for derive-generated code and user row codecs.
 pub use postgres;
+/// Re-exported so `#[migration]`-expanded `submit!`s resolve without users
+/// depending on `inventory` directly.
+pub use inventory;
 
 pub use column::{Column, Eq, JoinSpec, Unique};
-pub use edge::{EdgeColor, MigrationEdge, RunFn, StepContext, shadow_name};
+pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, StepContext, shadow_name};
 pub use entity::{Entity, Id};
 pub use error::MigrateError;
 pub use graph::{GraphError, MigrationGraph, Step, StepId};

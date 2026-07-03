@@ -239,14 +239,70 @@ fn to_snake_case(s: &str) -> String {
     out
 }
 
-/// Marks a `Migrate`/`MigrateDown` impl block as a migration edge.
+/// Marks a `Migrate`/`MigrateDown` impl block as a migration edge: expands to
+/// the impl unchanged plus an `inventory::submit!` of a type-erased edge
+/// factory, so writing the impl IS the registration
+/// (`MigrationGraph::from_registry` collects everything linked in).
 ///
-/// Currently a pass-through: edges are registered explicitly via the
-/// `migrations![...]` macro.
-// TODO(v1): expand to an `inventory::submit!` of the type-erased
-// `MigrationEdge` so registration is fully automatic (edge color is derived
-// from which trait the block implements).
+/// Edge color is derived from which trait the block implements — `Migrate` =
+/// forward, `MigrateDown` = reverse — so the attribute takes no arguments.
+/// The explicit `migrations![...]` list remains as the fallback for
+/// platforms without linker-section support.
 #[proc_macro_attribute]
-pub fn migration(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn migration(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(item as syn::ItemImpl);
+    match expand_migration(attr, &item) {
+        // Emit the impl either way so a registration error doesn't cascade
+        // into "trait not implemented" noise.
+        Ok(submit) => quote! { #item #submit }.into(),
+        Err(err) => {
+            let err = err.to_compile_error();
+            quote! { #item #err }.into()
+        }
+    }
+}
+
+fn expand_migration(
+    attr: TokenStream,
+    item: &syn::ItemImpl,
+) -> syn::Result<proc_macro2::TokenStream> {
+    if !attr.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &item.self_ty,
+            "#[migration] takes no arguments: edge color is derived from the implemented trait \
+             (Migrate = forward, MigrateDown = reverse)",
+        ));
+    }
+    let Some((_, trait_path, _)) = &item.trait_ else {
+        return Err(syn::Error::new_spanned(
+            &item.self_ty,
+            "#[migration] must be on an `impl Migrate for ...` or `impl MigrateDown for ...` \
+             block, not an inherent impl",
+        ));
+    };
+    let trait_ident = &trait_path.segments.last().expect("non-empty trait path").ident;
+    let constructor = match trait_ident.to_string().as_str() {
+        "Migrate" => quote!(forward),
+        "MigrateDown" => quote!(reverse),
+        other => {
+            return Err(syn::Error::new_spanned(
+                trait_path,
+                format!("#[migration] expects an impl of Migrate or MigrateDown, found `{other}`"),
+            ));
+        }
+    };
+    if !item.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &item.generics,
+            "#[migration] impls cannot be generic: an edge registers one concrete version struct",
+        ));
+    }
+    let self_ty = &item.self_ty;
+    Ok(quote! {
+        ::typemigrate::inventory::submit! {
+            ::typemigrate::RegisteredEdge(
+                ::typemigrate::MigrationEdge::#constructor::<#self_ty>
+            )
+        }
+    })
 }

@@ -10,6 +10,7 @@ derive = ["dep:typemigrate-derive"]
 [dependencies]
 typemigrate-derive = { workspace = true, optional = true }
 bytes = { workspace = true }
+inventory = { workspace = true }
 postgres = { workspace = true }
 
 [dev-dependencies]

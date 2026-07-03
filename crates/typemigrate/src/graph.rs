@@ -112,6 +112,21 @@ impl MigrationGraph {
         Ok(Self { edges, steps, roots })
     }
 
+    /// Build the graph from every `#[migration]`-annotated impl linked into
+    /// the program (collected via `inventory`): writing the impl IS the
+    /// registration. Edges are sorted for a link-order-independent result
+    /// (execution order among disconnected components carries no semantic
+    /// meaning either way).
+    pub fn from_registry() -> Result<Self, GraphError> {
+        let mut edges: Vec<MigrationEdge> = inventory::iter::<crate::edge::RegisteredEdge>()
+            .map(|registered| (registered.0)())
+            .collect();
+        edges.sort_by_key(|e| {
+            (e.to.version, e.from.first().map(|f| f.version), e.color == EdgeColor::Reverse)
+        });
+        Self::new(edges)
+    }
+
     pub fn edges(&self) -> &[MigrationEdge] {
         &self.edges
     }

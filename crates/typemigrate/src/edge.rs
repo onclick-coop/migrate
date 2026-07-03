@@ -104,9 +104,20 @@ impl<M: MigrateDown + ToRow> EdgeBody<M> for ReverseBody {
 }
 
 /// The streaming loop shared by every edge: cursor out of the source(s),
-/// `migrate` per unit, insert into the target's shadow table.
-// TODO(v1): batched INSERT is correct but slow; switch to COPY (binary or
-// text) once the end-to-end path is proven.
+/// `migrate` per unit, binary-`COPY` the outputs into the target's shadow
+/// table.
+///
+/// One `COPY` per fetch chunk, not per edge: an active `COPY` occupies the
+/// connection, and everything must run on the one connection inside the
+/// step's transaction (shadow tables are invisible anywhere else) — so the
+/// stream is FETCH a chunk, transform (pure, no connection needed), stream
+/// the outputs through a `COPY`, finish it, FETCH the next. Begin/end
+/// overhead amortizes over ~1024 source rows; memory stays O(chunk).
+///
+/// Trade-off vs per-row INSERT (measured ~28x: 43.4s -> 1.5s for 300k rows,
+/// see bulk_throughput_against_postgres): a constraint violation reports at
+/// the chunk's finish rather than pinpointing the offending row — acceptable
+/// since any error rolls back the whole step.
 fn run_edge<M, B>(cx: &mut StepContext<'_, '_>) -> Result<(), MigrateError>
 where
     M: Table + ToRow,
@@ -119,15 +130,12 @@ where
         .map(|c| format!("\"{}\"", c.name))
         .collect::<Vec<_>>()
         .join(", ");
-    let params = (1..=schema.columns.len())
-        .map(|i| format!("${i}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let insert = format!(
-        "INSERT INTO \"{}\" ({columns}) VALUES ({params})",
+    let types: Vec<postgres::types::Type> =
+        schema.columns.iter().map(|c| c.kind.pg_type()).collect();
+    let copy = format!(
+        "COPY \"{}\" ({columns}) FROM STDIN WITH (FORMAT binary)",
         shadow_name(schema.table)
     );
-    let insert = cx.txn.prepare(&insert)?;
 
     let tag = format!("tm_cursor_{}", M::VERSION_ID);
     let mut stream = <B::On as JoinSpec<B::From>>::open(cx, &tag)?;
@@ -136,11 +144,14 @@ where
         if chunk.is_empty() {
             break;
         }
+        let sink = cx.txn.copy_in(&copy)?;
+        let mut writer = postgres::binary_copy::BinaryCopyInWriter::new(sink, &types);
         for unit in chunk {
             for out in B::transform(unit)? {
-                cx.txn.execute(&insert, &out.values())?;
+                writer.write(&out.values())?;
             }
         }
+        writer.finish()?;
     }
     // Cursors must be closed before the step's swap: an open cursor pins its
     // table and DROP TABLE fails, even within the owning transaction.
@@ -148,11 +159,18 @@ where
     Ok(())
 }
 
-/// Flat, explicit edge registration — the fallback surface from PLAN.md.
-/// Grouping and ordering are still computed by the graph builder; this list
-/// only enumerates which impls exist.
-// TODO(v1): `#[migration]` self-registration via `inventory` supersedes the
-// need to keep this list by hand.
+/// One `#[migration]`-registered impl: a factory rather than the edge itself,
+/// because `inventory` submissions must be const-constructible (a fn pointer
+/// is; a `MigrationEdge` with its `Vec`s is not). Collected by
+/// [`MigrationGraph::from_registry`](crate::MigrationGraph::from_registry).
+pub struct RegisteredEdge(pub fn() -> MigrationEdge);
+
+inventory::collect!(RegisteredEdge);
+
+/// Flat, explicit edge registration — the fallback surface for platforms
+/// without linker-section support (where `inventory` doesn't work), or when
+/// an explicit list is preferred. Grouping and ordering are still computed
+/// by the graph builder; this list only enumerates which impls exist.
 #[macro_export]
 macro_rules! migrations {
     ( up: [ $($up:ty),* $(,)? ] $(, down: [ $($down:ty),* $(,)? ])? $(,)? ) => {{

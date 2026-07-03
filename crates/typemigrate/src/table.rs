@@ -28,6 +28,20 @@ pub struct Schema {
 }
 
 impl SqlKind {
+    /// Postgres wire type, for binary `COPY`.
+    pub fn pg_type(self) -> postgres::types::Type {
+        use postgres::types::Type;
+        match self {
+            Self::Boolean => Type::BOOL,
+            Self::Integer => Type::INT4,
+            Self::BigInt => Type::INT8,
+            Self::DoublePrecision => Type::FLOAT8,
+            Self::Text => Type::TEXT,
+            Self::TimestampTz => Type::TIMESTAMPTZ,
+            Self::Jsonb => Type::JSONB,
+        }
+    }
+
     pub fn sql(self) -> &'static str {
         match self {
             Self::Boolean => "BOOLEAN",
