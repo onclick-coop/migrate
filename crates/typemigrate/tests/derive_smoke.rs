@@ -62,3 +62,21 @@ fn derive_emits_column_markers() {
     assert_eq!(<country::motto as Column>::NAME, "motto");
     assert_eq!(<country_v2::name as Column>::NAME, "name");
 }
+
+#[test]
+fn derive_marks_key_columns_unique() {
+    fn assert_unique<C: typemigrate::Unique>() {}
+    assert_unique::<country::id>();
+    assert_unique::<country_v2::id>();
+    // (country::name has no marker — using it as a join driver would be a
+    // compile error, which is the point; pinning that needs trybuild.)
+}
+
+#[test]
+fn derive_emits_keyed_impl() {
+    use typemigrate::Keyed;
+    // The designated key is typed: Key names the marker, key() reads the row.
+    assert_eq!(<<Country as Keyed>::Key as Column>::NAME, "id");
+    let row = Country { id: 42, name: "Erewhon".into(), motto: None };
+    assert_eq!(row.key(), &42);
+}

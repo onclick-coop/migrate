@@ -80,6 +80,25 @@ pub trait Table: Sized + 'static {
     fn schema() -> Schema;
 }
 
+/// A table with a designated primary key: one of its [`Unique`] columns,
+/// chosen by `#[key]`. "Exactly one key" is structural (an associated type
+/// names exactly one column) and "the key must be unique" is the bound —
+/// the relational model's "primary key = the designated candidate key".
+///
+/// Emitted by `#[derive(Table)]`, never hand-written: the attribute is the
+/// single source of truth because the derive must also emit the matching
+/// `PRIMARY KEY` DDL, and a macro cannot see hand-written impls — a manual
+/// `Keyed` impl could silently disagree with the constraint. Deliberately
+/// separate from [`Table`]: key-less tables are legitimate (e.g. an
+/// intermediate hop table), so only features that need a key bound on this.
+///
+/// [`Unique`]: crate::column::Unique
+pub trait Keyed: Table {
+    type Key: crate::column::Column<Table = Self> + crate::column::Unique;
+    /// This row's key value.
+    fn key(&self) -> &<Self::Key as crate::column::Column>::SqlType;
+}
+
 /// Maps a Rust field type to its DDL representation. `Option<T>` lifts any
 /// impl to a nullable column.
 pub trait AsSqlKind {

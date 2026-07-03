@@ -29,6 +29,11 @@ impl std::error::Error for MigrateError {}
 
 impl From<postgres::Error> for MigrateError {
     fn from(err: postgres::Error) -> Self {
-        Self::new(err.to_string())
+        // postgres::Error's Display is terse ("db error"); the server detail
+        // lives in the source chain.
+        match err.as_db_error() {
+            Some(db) => Self::new(format!("{db}")),
+            None => Self::new(err.to_string()),
+        }
     }
 }

@@ -9,13 +9,13 @@
 //! ```
 
 use typemigrate::{
-    Column, ColumnDef, Eq, FetchRows, FromRow, Grouped, IntoRows, JoinSpec, Migrate, MigrateDown,
-    MigrateError, MigrationGraph, Schema, Source, SqlKind, StepContext, Table, TableRef, ToRow,
-    fetch_single_source_chunk, migrations, open_single_source, postgres, table_ref,
+    Column, ColumnDef, Eq, FromRow, Grouped, IntoRows, JoinSpec, Migrate, MigrateDown,
+    MigrateError, MigrationGraph, Schema, Source, SqlKind, Table, TableRef, ToRow, migrations,
+    postgres, table_ref,
 };
 
 /// Row codecs — what `#[derive(Table)]` emits, hand-written here. One macro
-/// keeps the four structs' impls honest without a proc macro.
+/// keeps the structs' impls honest without a proc macro.
 macro_rules! row_codecs {
     ($ty:ident { $($field:ident),+ $(,)? }) => {
         impl FromRow for $ty {
@@ -28,17 +28,6 @@ macro_rules! row_codecs {
                 vec![$(&self.$field),+]
             }
         }
-        impl FetchRows for $ty {
-            fn open(cx: &mut StepContext<'_, '_>, cursor: &str) -> Result<(), MigrateError> {
-                open_single_source::<$ty>(cx, cursor)
-            }
-            fn fetch_chunk(
-                cx: &mut StepContext<'_, '_>,
-                cursor: &str,
-            ) -> Result<Vec<Self>, MigrateError> {
-                fetch_single_source_chunk::<$ty>(cx, cursor)
-            }
-        }
     };
 }
 
@@ -46,6 +35,7 @@ row_codecs!(UserV1 { id, first_name, last_name, address });
 row_codecs!(UserV2 { id, full_name, address });
 row_codecs!(UserV3 { id, full_name });
 row_codecs!(Address { id, user_id, line });
+row_codecs!(UserV4 { id, full_name, address_count });
 
 // ---------------------------------------------------------------------------
 // Version structs (nodes)
@@ -171,6 +161,40 @@ impl Source for Address {
     }
 }
 
+/// The fan-in continuation: `{UserV3, Address} -> UserV4` folds the address
+/// count back into users (and drops the addresses table). Registered only by
+/// the second graph in the end-to-end test — registration is explicit, so
+/// unregistered impls don't disturb the other tests' graphs.
+#[derive(Debug)]
+struct UserV4 {
+    id: i64,
+    full_name: String,
+    address_count: i64,
+}
+
+impl Table for UserV4 {
+    const NAME: &'static str = "users";
+    const VERSION_ID: &'static str = "UserV4";
+    fn schema() -> Schema {
+        Schema {
+            table: "users",
+            columns: vec![
+                ColumnDef { name: "id", kind: SqlKind::BigInt, nullable: false, primary_key: true },
+                ColumnDef { name: "full_name", kind: SqlKind::Text, nullable: false, primary_key: false },
+                ColumnDef { name: "address_count", kind: SqlKind::BigInt, nullable: false, primary_key: false },
+            ],
+        }
+    }
+}
+impl Source for UserV4 {
+    fn tables() -> Vec<TableRef> {
+        vec![table_ref::<UserV4>()]
+    }
+    fn schemas() -> Vec<fn() -> Schema> {
+        vec![UserV4::schema]
+    }
+}
+
 // Column markers for the down join (what the derive emits per struct).
 mod user_v3 {
     use super::*;
@@ -181,6 +205,9 @@ mod user_v3 {
         type SqlType = i64;
         const NAME: &'static str = "id";
     }
+    // #[key] field: the PK constraint is the compile-time uniqueness
+    // evidence required of a join's driver column.
+    impl typemigrate::Unique for id {}
 }
 mod address {
     use super::*;
@@ -258,6 +285,24 @@ impl MigrateDown for UserV2 {
                 "{} address rows reference no user",
                 addresses.len()
             ))),
+        }
+    }
+}
+
+/// Fan-in via the total group join, forward direction. Orphan addresses are
+/// *dropped* here — an explicit, greppable line of loss, the developer's
+/// stated choice.
+impl Migrate for UserV4 {
+    type From = Grouped<UserV3, Address>;
+    type On = Eq<user_v3::id, address::user_id>;
+    fn migrate(group: Grouped<UserV3, Address>) -> impl IntoRows<Self> {
+        match group {
+            Grouped::Matched(user, addresses) => Some(UserV4 {
+                id: user.id,
+                full_name: user.full_name,
+                address_count: addresses.len() as i64,
+            }),
+            Grouped::Orphans(_) => None, // rogue addresses: drop, explicitly
         }
     }
 }
@@ -463,6 +508,59 @@ fn end_to_end_against_postgres() {
 
     // Idempotent: nothing pending on a second run.
     let applied = typemigrate::Runner::new(&mut client).up(&graph).unwrap();
+    assert_eq!(applied, 0);
+
+    // ------------------------------------------------------------------
+    // Phase 2: the fan-in — exercises the Grouped merge-join forward.
+    // An orphan address (no matching user) and one group bigger than a
+    // fetch chunk (2500 rows) stress the orphan arm and chunk-spanning.
+    client
+        .execute("INSERT INTO addresses (id, user_id, line) VALUES (99, 404, 'nowhere')", &[])
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO addresses (id, user_id, line) \
+             SELECT 1000 + g, 2, 'bulk ' || g FROM generate_series(1, 2500) g",
+            &[],
+        )
+        .unwrap();
+
+    let graph2 = MigrationGraph::new(migrations! {
+        up: [UserV2, UserV3, Address, UserV4],
+        down: [UserV2],
+    })
+    .unwrap();
+    let applied = typemigrate::Runner::new(&mut client).up(&graph2).unwrap();
+    assert_eq!(applied, 1, "only the fan-in step is pending");
+
+    let users = client
+        .query("SELECT id, full_name, address_count FROM users ORDER BY id", &[])
+        .unwrap();
+    let rows: Vec<(i64, String, i64)> =
+        users.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+    assert_eq!(
+        rows,
+        vec![
+            (1, "Ada Lovelace".to_string(), 2),
+            (2, "Grace Hopper".to_string(), 2501),
+            (3, "Alan Turing".to_string(), 0),
+        ],
+        "counts joined per user; orphan user 404 dropped by the Orphans arm"
+    );
+
+    // addresses was folded in and dropped by the same swap txn.
+    let gone: Option<String> =
+        client.query_one("SELECT to_regclass('tm_e2e.addresses')::text", &[]).unwrap().get(0);
+    assert_eq!(gone, None, "addresses table dropped");
+
+    let frontier = client
+        .query("SELECT table_name, version FROM _typemigrate_frontier ORDER BY table_name", &[])
+        .unwrap();
+    let frontier: Vec<(String, String)> =
+        frontier.iter().map(|r| (r.get("table_name"), r.get("version"))).collect();
+    assert_eq!(frontier, vec![("users".to_string(), "UserV4".to_string())]);
+
+    let applied = typemigrate::Runner::new(&mut client).up(&graph2).unwrap();
     assert_eq!(applied, 0);
 }
 

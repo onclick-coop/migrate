@@ -108,6 +108,11 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 primary_key: #is_key,
             }
         });
+        let unique_marker = is_key.then(|| {
+            // #[key] puts PRIMARY KEY in the DDL, so the column carries
+            // compile-time evidence of uniqueness (driver side of Eq joins).
+            quote! { impl ::typemigrate::Unique for #field_ident {} }
+        });
         markers.push(quote! {
             #[allow(non_camel_case_types)]
             #[derive(Debug, Clone, Copy)]
@@ -117,11 +122,54 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 type SqlType = #ty;
                 const NAME: &'static str = #column_name;
             }
+            #unique_marker
         });
+    }
+
+    // Composite primary keys are not supported yet: two #[key] fields would
+    // emit invalid DDL (two PRIMARY KEY clauses) and — worse — per-column
+    // `Unique` evidence that the database does not actually enforce (in a
+    // composite key no single column is unique), which would let unsound
+    // joins compile.
+    let key_fields: Vec<_> =
+        fields.iter().filter(|f| f.attrs.iter().any(|a| a.path().is_ident("key"))).collect();
+    if key_fields.len() > 1 {
+        return Err(syn::Error::new_spanned(
+            key_fields[1],
+            "composite primary keys are not supported yet: only one #[key] field is allowed \
+             (per-column uniqueness evidence would be unsound)",
+        ));
+    }
+    // A nullable key would emit a nullable column that Postgres silently
+    // forces NOT NULL under PRIMARY KEY — the struct could then hold a None
+    // the database refuses at write time.
+    if let Some(f) = key_fields.first()
+        && is_option(&f.ty)
+    {
+        return Err(syn::Error::new_spanned(
+            &f.ty,
+            "#[key] fields cannot be Option: a primary key is NOT NULL",
+        ));
     }
 
     let marker_mod = format_ident!("{}", to_snake_case(&ident.to_string()));
     let vis = &input.vis;
+
+    // The designated-key trait: `Key: Unique` makes "the primary key must be
+    // one of the unique columns" a bound, and the associated type makes
+    // "exactly one" structural.
+    let keyed_impl = key_fields.first().map(|f| {
+        let key_ident = f.ident.as_ref().expect("named field");
+        let key_ty = &f.ty;
+        quote! {
+            impl ::typemigrate::Keyed for #ident {
+                type Key = #marker_mod::#key_ident;
+                fn key(&self) -> &#key_ty {
+                    &self.#key_ident
+                }
+            }
+        }
+    });
 
     Ok(quote! {
         impl ::typemigrate::Table for #ident {
@@ -156,20 +204,7 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             }
         }
 
-        impl ::typemigrate::FetchRows for #ident {
-            fn open(
-                cx: &mut ::typemigrate::StepContext<'_, '_>,
-                cursor: &str,
-            ) -> ::std::result::Result<(), ::typemigrate::MigrateError> {
-                ::typemigrate::open_single_source::<#ident>(cx, cursor)
-            }
-            fn fetch_chunk(
-                cx: &mut ::typemigrate::StepContext<'_, '_>,
-                cursor: &str,
-            ) -> ::std::result::Result<::std::vec::Vec<Self>, ::typemigrate::MigrateError> {
-                ::typemigrate::fetch_single_source_chunk::<#ident>(cx, cursor)
-            }
-        }
+        #keyed_impl
 
         /// Column markers for join declarations, emitted by `#[derive(Table)]`.
         #vis mod #marker_mod {
@@ -177,6 +212,16 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             #(#markers)*
         }
     })
+}
+
+fn is_option(ty: &syn::Type) -> bool {
+    if let syn::Type::Path(path) = ty
+        && let Some(segment) = path.path.segments.last()
+    {
+        segment.ident == "Option"
+    } else {
+        false
+    }
 }
 
 fn to_snake_case(s: &str) -> String {

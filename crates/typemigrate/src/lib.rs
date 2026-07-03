@@ -11,6 +11,7 @@
 pub mod column;
 pub mod edge;
 pub mod error;
+pub mod fetch;
 pub mod graph;
 pub mod ledger;
 pub mod migrate;
@@ -23,11 +24,8 @@ pub mod table;
 /// Re-exported for derive-generated code and user row codecs.
 pub use postgres;
 
-pub use column::{Column, Eq, JoinSpec};
-pub use edge::{
-    EdgeColor, FetchRows, MigrationEdge, RunFn, StepContext, fetch_single_source_chunk,
-    open_single_source, shadow_name,
-};
+pub use column::{Column, Eq, JoinSpec, Unique};
+pub use edge::{EdgeColor, MigrationEdge, RunFn, StepContext, shadow_name};
 pub use error::MigrateError;
 pub use graph::{GraphError, MigrationGraph, Step, StepId};
 pub use migrate::{Migrate, MigrateDown};
@@ -35,7 +33,7 @@ pub use row::{FromRow, ToRow};
 pub use rows::IntoRows;
 pub use runner::Runner;
 pub use source::{Grouped, Source, TableRef, table_ref};
-pub use table::{AsSqlKind, ColumnDef, Json, Schema, SqlKind, Table};
+pub use table::{AsSqlKind, ColumnDef, Json, Keyed, Schema, SqlKind, Table};
 
 #[cfg(feature = "derive")]
 pub use typemigrate_derive::{Table, migration};

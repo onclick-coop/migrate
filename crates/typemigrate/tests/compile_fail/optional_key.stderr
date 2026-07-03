@@ -1,0 +1,5 @@
+error: #[key] fields cannot be Option: a primary key is NOT NULL
+  --> tests/compile_fail/optional_key.rs:11:9
+   |
+11 |     id: Option<i64>,
+   |         ^^^^^^^^^^^
