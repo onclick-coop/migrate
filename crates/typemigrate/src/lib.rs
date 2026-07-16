@@ -9,6 +9,7 @@
 //! See PLAN.md at the repository root for the full settled design.
 
 pub mod column;
+pub mod const_validate;
 pub mod edge;
 pub mod entity;
 pub mod error;

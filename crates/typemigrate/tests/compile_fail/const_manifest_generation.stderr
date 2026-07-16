@@ -1,0 +1,22 @@
+error[E0080]: evaluation panicked: generation witness violated: a forward migration's target GENERATION must be greater than every source's
+  --> tests/compile_fail/const_manifest_generation.rs:34:1
+   |
+34 | / const_migrations! {
+35 | |     up: [ThingV1],
+36 | | }
+   | |_^ evaluation of `_` failed inside this call
+   |
+note: inside `validate::<4>`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/const_validate.rs
+   |
+   | /             assert!(
+   | |                 e.to_generation > e.from_max_generation,
+   | |                 "generation witness violated: a forward migration's target GENERATION must be \
+   | |                  greater than every source's"
+   | |             );
+   | |_____________- in this macro invocation

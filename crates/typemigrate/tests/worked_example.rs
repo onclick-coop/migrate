@@ -336,6 +336,22 @@ typemigrate::const_frontier! {
     frontier: [UserV3, Address],
 }
 
+// The FULL graph validation at const time: every rule the runtime validator
+// enforces (generations, producers, step grouping/cycles, name ambiguity,
+// reverse mirrors/coverage), plus the frontier — during cargo check.
+typemigrate::const_migrations! {
+    up: [UserV2, UserV3, Address],
+    down: [UserV2],
+    frontier: [UserV3, Address],
+}
+
+// The bigger graph including the fan-in (no frontier section: UserV4 is the
+// head there, and the e2e's graphs differ from the primary declaration).
+typemigrate::const_migrations! {
+    up: [UserV2, UserV3, Address, UserV4],
+    down: [UserV2],
+}
+
 // Gateway aliases resolve through the macro too: declaring the frontier in
 // the app's own vocabulary means the const assertion and the app's types
 // cannot drift apart — the full app-schemas-match-migrated-state invariant,

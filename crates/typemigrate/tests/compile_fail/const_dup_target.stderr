@@ -1,0 +1,21 @@
+error[E0080]: evaluation panicked: two migrations in one atomic step target the same physical table
+  --> tests/compile_fail/const_dup_target.rs:49:1
+   |
+49 | / const_migrations! {
+50 | |     up: [UserV2a, UserV2b],
+51 | | }
+   | |_^ evaluation of `_` failed inside this call
+   |
+note: inside `validate::<7>`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/const_validate.rs
+   |
+   | /                     assert!(
+   | |                         ra != rb || !str_eq(edges[a].to.table, edges[b].to.table),
+   | |                         "two migrations in one atomic step target the same physical table"
+   | |                     );
+   | |_____________________- in this macro invocation

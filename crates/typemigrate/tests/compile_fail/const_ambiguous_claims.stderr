@@ -1,0 +1,22 @@
+error[E0080]: evaluation panicked: a physical table is claimed at ambiguous chain positions (two independent chain heads — e.g. two unrelated chains both claim the same table name)
+  --> tests/compile_fail/const_ambiguous_claims.rs:58:1
+   |
+58 | / const_migrations! {
+59 | |     up: [UserV2, UsersRebuilt],
+60 | | }
+   | |_^ evaluation of `_` failed inside this call
+   |
+note: inside `validate::<7>`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/const_validate.rs
+   |
+   | /             assert!(
+   | |                 heads <= 1,
+   | |                 "a physical table is claimed at ambiguous chain positions (two independent \
+   | |                  chain heads — e.g. two unrelated chains both claim the same table name)"
+   | |             );
+   | |_____________- in this macro invocation
