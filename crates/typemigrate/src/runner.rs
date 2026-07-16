@@ -84,7 +84,10 @@ impl Target {
     ///
     /// [`Frontier`]: crate::frontier::Frontier
     pub fn exactly<F: crate::frontier::Frontier>() -> Self {
-        Self { pins: F::tables(), complete: true }
+        Self {
+            pins: F::tables(),
+            complete: true,
+        }
     }
 
     /// Hold `T`'s table at `T`'s version. Steps are atomic, so sibling
@@ -144,11 +147,17 @@ pub struct Runner<'a> {
 
 impl<'a> Runner<'a> {
     pub fn new(client: &'a mut Client) -> Self {
-        Self { client, ledger_prefix: DEFAULT_PREFIX.to_string() }
+        Self {
+            client,
+            ledger_prefix: DEFAULT_PREFIX.to_string(),
+        }
     }
 
     pub fn with_ledger_prefix(client: &'a mut Client, prefix: impl Into<String>) -> Self {
-        Self { client, ledger_prefix: prefix.into() }
+        Self {
+            client,
+            ledger_prefix: prefix.into(),
+        }
     }
 
     /// Walk the forward DAG: advisory lock, ensure ledger tables, create
@@ -190,7 +199,9 @@ impl<'a> Runner<'a> {
             .collect();
         let mut warnings = Vec::new();
         for step in graph.steps() {
-            let Some(logged) = applied.get(&step.id.0) else { continue };
+            let Some(logged) = applied.get(&step.id.0) else {
+                continue;
+            };
             let current = combined_code_hash(graph, &step.edges);
             if !logged.is_empty() && !current.is_empty() && *logged != current {
                 warnings.push(format!(
@@ -207,9 +218,11 @@ impl<'a> Runner<'a> {
         &mut self,
         body: impl FnOnce(&mut Self) -> Result<T, MigrateError>,
     ) -> Result<T, MigrateError> {
-        self.client.query("SELECT pg_advisory_lock($1)", &[&ADVISORY_LOCK_KEY])?;
+        self.client
+            .query("SELECT pg_advisory_lock($1)", &[&ADVISORY_LOCK_KEY])?;
         let result = body(self);
-        self.client.query("SELECT pg_advisory_unlock($1)", &[&ADVISORY_LOCK_KEY])?;
+        self.client
+            .query("SELECT pg_advisory_unlock($1)", &[&ADVISORY_LOCK_KEY])?;
         result
     }
 
@@ -252,10 +265,15 @@ impl<'a> Runner<'a> {
         self.ensure_ledger()?;
         let steps = graph.steps();
         let applied = self.applied_up_rows()?;
-        let applied_seq: HashMap<&str, i64> =
-            applied.iter().map(|(id, seq, _)| (id.as_str(), *seq)).collect();
-        let step_of_id: HashMap<&str, usize> =
-            steps.iter().enumerate().map(|(i, s)| (s.id.0.as_str(), i)).collect();
+        let applied_seq: HashMap<&str, i64> = applied
+            .iter()
+            .map(|(id, seq, _)| (id.as_str(), *seq))
+            .collect();
+        let step_of_id: HashMap<&str, usize> = steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id.0.as_str(), i))
+            .collect();
 
         let mut selected: Vec<usize> = Vec::new();
         match to {
@@ -303,8 +321,10 @@ impl<'a> Runner<'a> {
             }
         }
         let applied = self.applied_up_rows()?;
-        let applied_seq: HashMap<&str, i64> =
-            applied.iter().map(|(id, seq, _)| (id.as_str(), *seq)).collect();
+        let applied_seq: HashMap<&str, i64> = applied
+            .iter()
+            .map(|(id, seq, _)| (id.as_str(), *seq))
+            .collect();
         let frontier = self.frontier()?;
 
         // --- Downs: for each pin sitting below the current frontier, walk
@@ -315,18 +335,32 @@ impl<'a> Runner<'a> {
         let mut selected: Vec<usize> = Vec::new();
         let mut selected_set: HashSet<usize> = HashSet::new();
         for pin in target.pins() {
-            let Some(mut current) = frontier.get(pin.table).cloned() else { continue };
+            let Some(mut current) = frontier.get(pin.table).cloned() else {
+                continue;
+            };
             while current != pin.version {
                 let Some(producer) = steps.iter().position(|s| {
-                    s.targets.iter().any(|t| t.table == pin.table && t.version == current)
+                    s.targets
+                        .iter()
+                        .any(|t| t.table == pin.table && t.version == current)
                 }) else {
                     break;
                 };
                 if !applied_seq.contains_key(steps[producer].id.0.as_str()) {
                     break;
                 }
-                extend_down_closure(steps, &applied_seq, &mut selected, &mut selected_set, producer);
-                current = match steps[producer].sources.iter().find(|s| s.table == pin.table) {
+                extend_down_closure(
+                    steps,
+                    &applied_seq,
+                    &mut selected,
+                    &mut selected_set,
+                    producer,
+                );
+                current = match steps[producer]
+                    .sources
+                    .iter()
+                    .find(|s| s.table == pin.table)
+                {
                     Some(source) => source.version.to_string(),
                     None => break, // the pin's table is created by this step
                 };
@@ -340,12 +374,12 @@ impl<'a> Runner<'a> {
         // pin, so it (and transitively its dependents, via the pending
         // mechanics) is skipped. Genesis roots are projected in first.
         for root in graph.roots() {
-            sim.entry(root.table.to_string()).or_insert_with(|| root.version.to_string());
+            sim.entry(root.table.to_string())
+                .or_insert_with(|| root.version.to_string());
         }
         let mut ups = Vec::new();
         for (si, step) in steps.iter().enumerate() {
-            if selected_set.contains(&si)
-                || step.sources.iter().any(|s| target.pins().contains(s))
+            if selected_set.contains(&si) || step.sources.iter().any(|s| target.pins().contains(s))
             {
                 continue;
             }
@@ -402,7 +436,11 @@ impl<'a> Runner<'a> {
             }
         }
 
-        Ok(SyncPlan { downs, ups, frontier: sim })
+        Ok(SyncPlan {
+            downs,
+            ups,
+            frontier: sim,
+        })
     }
 
     /// Execute a plan from [`Runner::plan_sync`]: advisory lock, downs in
@@ -575,7 +613,8 @@ impl<'a> Runner<'a> {
 
     pub fn ensure_ledger(&mut self) -> Result<(), MigrateError> {
         self.client.batch_execute(&log_ddl(&self.ledger_prefix))?;
-        self.client.batch_execute(&frontier_ddl(&self.ledger_prefix))?;
+        self.client
+            .batch_execute(&frontier_ddl(&self.ledger_prefix))?;
         Ok(())
     }
 
@@ -597,15 +636,24 @@ impl<'a> Runner<'a> {
     /// Current frontier vector: physical table -> version id.
     pub fn frontier(&mut self) -> Result<HashMap<String, String>, MigrateError> {
         let rows = self.client.query(
-            &format!("SELECT table_name, version FROM {}_frontier", self.ledger_prefix),
+            &format!(
+                "SELECT table_name, version FROM {}_frontier",
+                self.ledger_prefix
+            ),
             &[],
         )?;
-        Ok(rows.iter().map(|r| (r.get("table_name"), r.get("version"))).collect())
+        Ok(rows
+            .iter()
+            .map(|r| (r.get("table_name"), r.get("version")))
+            .collect())
     }
 
     fn next_run_id(&mut self) -> Result<i64, MigrateError> {
         let row = self.client.query_one(
-            &format!("SELECT COALESCE(MAX(run_id), 0) + 1 FROM {}_log", self.ledger_prefix),
+            &format!(
+                "SELECT COALESCE(MAX(run_id), 0) + 1 FROM {}_log",
+                self.ledger_prefix
+            ),
             &[],
         )?;
         Ok(row.get(0))
@@ -675,7 +723,10 @@ impl<'a> Runner<'a> {
         )?;
         for dropped in &step.drops {
             txn.execute(
-                &format!("DELETE FROM {}_frontier WHERE table_name = $1", self.ledger_prefix),
+                &format!(
+                    "DELETE FROM {}_frontier WHERE table_name = $1",
+                    self.ledger_prefix
+                ),
                 &[dropped],
             )?;
         }
@@ -754,7 +805,10 @@ impl<'a> Runner<'a> {
         )?;
         for created in &step.creates {
             txn.execute(
-                &format!("DELETE FROM {}_frontier WHERE table_name = $1", self.ledger_prefix),
+                &format!(
+                    "DELETE FROM {}_frontier WHERE table_name = $1",
+                    self.ledger_prefix
+                ),
                 &[created],
             )?;
         }
@@ -788,7 +842,11 @@ fn combined_code_hash(graph: &MigrationGraph, edge_indices: &[usize]) -> String 
 }
 
 fn step_label(sources: &[TableRef]) -> String {
-    sources.iter().map(|s| s.version).collect::<Vec<_>>().join("+")
+    sources
+        .iter()
+        .map(|s| s.version)
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 /// Add `producer` and everything that consumed its outputs (transitively,
@@ -898,8 +956,16 @@ fn edges_json(graph: &MigrationGraph, edge_indices: &[usize]) -> String {
         .iter()
         .map(|&ei| {
             let e = &graph.edges()[ei];
-            let from: Vec<String> = e.from.iter().map(|f| format!("\"{}\"", f.version)).collect();
-            format!("{{\"from\":[{}],\"to\":\"{}\"}}", from.join(","), e.to.version)
+            let from: Vec<String> = e
+                .from
+                .iter()
+                .map(|f| format!("\"{}\"", f.version))
+                .collect();
+            format!(
+                "{{\"from\":[{}],\"to\":\"{}\"}}",
+                from.join(","),
+                e.to.version
+            )
         })
         .collect();
     format!("[{}]", entries.join(","))

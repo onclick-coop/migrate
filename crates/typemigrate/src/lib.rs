@@ -1,12 +1,37 @@
 //! # typemigrate
 //!
-//! Type-safe database migrations: table definitions are versioned Rust
+//! Type-safe Postgres migrations: table definitions are versioned Rust
 //! structs, a migration is a trait impl on the destination struct
 //! transforming rows in arbitrary Rust, and *all* orchestration — step
 //! grouping, ordering, table creates/drops, reversibility — is derived from
 //! the 2-colored graph of trait impls, never declared.
 //!
-//! See PLAN.md at the repository root for the full settled design.
+//! The pieces, in the order you meet them:
+//!
+//! - [`Table`] (via `#[derive(Table)]`): a versioned struct — schema, row
+//!   codecs, and column marker types in one item. `#[root]` marks chain
+//!   roots; `#[version(id)]` pins ledger identity across renames.
+//! - [`Migrate`] / [`MigrateDown`]: one impl = one graph edge; the trait
+//!   chosen *is* the edge color. Bodies are pure per-row (or per-group)
+//!   functions — unit-testable without a database. Cardinality via return
+//!   type: `Self`, `Option<Self>`, `Vec<Self>`, `Result<_, MigrateError>`.
+//! - [`Grouped`]: the total group join for fan-in/fan-out — a streaming
+//!   merge-join whose exhaustive match makes any data loss a written line.
+//! - `#[migration]` + [`MigrationGraph::from_registry`], or the explicit
+//!   `migrations![...]` manifest + [`const_migrations!`] (the full rule set
+//!   at `cargo check`).
+//! - [`Runner`]: `up`, and declarative sync via [`Target`] (pins /
+//!   `exactly::<F>()`) with inspectable plans; append-only ledger;
+//!   per-table frontier vector.
+//! - The frontier config: one `pub use` block that gates app code (compile
+//!   time), asserts against graph heads ([`const_migrations!`] /
+//!   [`MigrationGraph::check_frontier`]) and the live database
+//!   ([`Runner::check_frontier`]), and drives sync
+//!   ([`Target::exactly`]).
+//!
+//! See README.md for a quickstart, `examples/playground.rs` for a guided
+//! tour, and PLAN.md for the complete design record (every decision,
+//! rejected alternative, and open question).
 
 pub mod column;
 pub mod const_validate;
@@ -24,11 +49,11 @@ pub mod runner;
 pub mod source;
 pub mod table;
 
-/// Re-exported for derive-generated code and user row codecs.
-pub use postgres;
 /// Re-exported so `#[migration]`-expanded `submit!`s resolve without users
 /// depending on `inventory` directly.
 pub use inventory;
+/// Re-exported for derive-generated code and user row codecs.
+pub use postgres;
 
 pub use column::{Column, Eq, JoinSpec, Unique};
 pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, StepContext, shadow_name};
@@ -39,9 +64,7 @@ pub use graph::{GraphError, MigrationGraph, Step, StepId};
 pub use migrate::{Migrate, MigrateDown};
 pub use row::{FromRow, ToRow};
 pub use rows::IntoRows;
-pub use runner::{
-    DownPlan, DownTo, PlannedDown, PlannedUp, Runner, SyncPlan, SyncReport, Target,
-};
+pub use runner::{DownPlan, DownTo, PlannedDown, PlannedUp, Runner, SyncPlan, SyncReport, Target};
 pub use source::{Grouped, Source, TableRef, table_ref};
 pub use table::{
     AsSqlKind, ColumnDef, Generation, Json, Keyed, Origin, Produced, Root, Schema, SqlKind, Table,

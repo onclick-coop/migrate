@@ -1,7 +1,10 @@
 [package]
 name = "typemigrate-derive"
+description = "Proc macros for typemigrate: #[derive(Table)] and #[migration]"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
 
 [lib]
 proc-macro = true

@@ -273,7 +273,10 @@ pub const fn validate<const CAP: usize>(edges: &[ConstEdge]) {
 
     // --- Ambiguous NAME claims: per physical table, at most one chain head
     // (a claimant not produced by a step that consumes another claimant).
-    let mut nodes: [TableRef; CAP] = [TableRef { table: "", version: "" }; CAP];
+    let mut nodes: [TableRef; CAP] = [TableRef {
+        table: "",
+        version: "",
+    }; CAP];
     let mut ncount: usize = 0;
     let mut i = 0;
     while i < edges.len() {
@@ -281,7 +284,11 @@ pub const fn validate<const CAP: usize>(edges: &[ConstEdge]) {
             let mut j = 0;
             // sources then target
             while j <= edges[i].from.len() {
-                let r = if j < edges[i].from.len() { edges[i].from[j] } else { edges[i].to };
+                let r = if j < edges[i].from.len() {
+                    edges[i].from[j]
+                } else {
+                    edges[i].to
+                };
                 let mut k = 0;
                 let mut found = false;
                 while k < ncount {
@@ -333,11 +340,8 @@ pub const fn validate<const CAP: usize>(edges: &[ConstEdge]) {
                             while e2 < edges.len() && !chained {
                                 if !edges[e2].reverse {
                                     let root2 = {
-                                        let idx = index_of(
-                                            &vname,
-                                            vcount,
-                                            edges[e2].from[0].version,
-                                        );
+                                        let idx =
+                                            index_of(&vname, vcount, edges[e2].from[0].version);
                                         uf_find(&mut parent, idx)
                                     };
                                     if root2 == step {
@@ -417,8 +421,7 @@ pub const fn validate<const CAP: usize>(edges: &[ConstEdge]) {
             let mut r = 0;
             while r < edges.len() {
                 if edges[r].reverse
-                    && consuming_step(edges, &vname, vcount, &mut parent, edges[r].to.version)
-                        == s
+                    && consuming_step(edges, &vname, vcount, &mut parent, edges[r].to.version) == s
                 {
                     has_mirror = true;
                     break;
@@ -440,10 +443,7 @@ pub const fn validate<const CAP: usize>(edges: &[ConstEdge]) {
                                 let mut r2 = 0;
                                 while r2 < edges.len() {
                                     if edges[r2].reverse
-                                        && str_eq(
-                                            edges[r2].to.version,
-                                            edges[e].from[f].version,
-                                        )
+                                        && str_eq(edges[r2].to.version, edges[e].from[f].version)
                                     {
                                         covered = true;
                                         break;

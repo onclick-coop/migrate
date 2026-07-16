@@ -33,16 +33,23 @@ pub fn open_single<T: Table>(
 ) -> Result<SingleStream, MigrateError> {
     // A cursor inside the step's transaction reads one consistent snapshot
     // and streams without OFFSET re-scans (subsumes keyset pagination).
-    cx.txn
-        .execute(&format!("DECLARE \"{tag}\" CURSOR FOR SELECT * FROM \"{}\"", T::NAME), &[])?;
-    Ok(SingleStream { cursor: tag.to_string() })
+    cx.txn.execute(
+        &format!("DECLARE \"{tag}\" CURSOR FOR SELECT * FROM \"{}\"", T::NAME),
+        &[],
+    )?;
+    Ok(SingleStream {
+        cursor: tag.to_string(),
+    })
 }
 
 pub fn next_single<T: Table + FromRow>(
     stream: &SingleStream,
     cx: &mut StepContext<'_, '_>,
 ) -> Result<Vec<T>, MigrateError> {
-    let rows = cx.txn.query(&format!("FETCH FORWARD {FETCH_CHUNK} FROM \"{}\"", stream.cursor), &[])?;
+    let rows = cx.txn.query(
+        &format!("FETCH FORWARD {FETCH_CHUNK} FROM \"{}\"", stream.cursor),
+        &[],
+    )?;
     rows.iter().map(T::from_row).collect()
 }
 
@@ -59,8 +66,10 @@ pub struct GroupedStream<K, A, B> {
 
 impl<K, A, B> GroupedStream<K, A, B> {
     pub fn close(self, cx: &mut StepContext<'_, '_>) -> Result<(), MigrateError> {
-        cx.txn.execute(&format!("CLOSE \"{}\"", self.cursor_a), &[])?;
-        cx.txn.execute(&format!("CLOSE \"{}\"", self.cursor_b), &[])?;
+        cx.txn
+            .execute(&format!("CLOSE \"{}\"", self.cursor_a), &[])?;
+        cx.txn
+            .execute(&format!("CLOSE \"{}\"", self.cursor_b), &[])?;
         Ok(())
     }
 }
@@ -71,8 +80,10 @@ impl<K, A, B> GroupedStream<K, A, B> {
 ///   bytes — locale collation on the SQL side would disagree and silently
 ///   break group boundaries.
 fn order_clause<T: Table>(column: &str) -> String {
-    let is_text =
-        T::schema().columns.iter().any(|c| c.name == column && c.kind == SqlKind::Text);
+    let is_text = T::schema()
+        .columns
+        .iter()
+        .any(|c| c.name == column && c.kind == SqlKind::Text);
     if is_text {
         format!("\"{column}\" COLLATE \"C\" ASC NULLS FIRST")
     } else {
@@ -136,8 +147,20 @@ where
 {
     let mut groups = Vec::new();
     while groups.len() < GROUP_CHUNK {
-        refill(cx, &stream.cursor_a, left_col, &mut stream.buf_a, &mut stream.a_done)?;
-        refill(cx, &stream.cursor_b, right_col, &mut stream.buf_b, &mut stream.b_done)?;
+        refill(
+            cx,
+            &stream.cursor_a,
+            left_col,
+            &mut stream.buf_a,
+            &mut stream.a_done,
+        )?;
+        refill(
+            cx,
+            &stream.cursor_b,
+            right_col,
+            &mut stream.buf_b,
+            &mut stream.b_done,
+        )?;
         let a_key = stream.buf_a.front().map(|(k, _)| k.clone());
         let b_key = stream.buf_b.front().map(|(k, _)| k.clone());
         match (a_key, b_key) {
@@ -155,7 +178,13 @@ where
             }
             (Some(ak), _) => {
                 let (_, driver) = stream.buf_a.pop_front().expect("peeked above");
-                refill(cx, &stream.cursor_a, left_col, &mut stream.buf_a, &mut stream.a_done)?;
+                refill(
+                    cx,
+                    &stream.cursor_a,
+                    left_col,
+                    &mut stream.buf_a,
+                    &mut stream.a_done,
+                )?;
                 if stream.buf_a.front().is_some_and(|(k, _)| *k == ak) {
                     // Should be impossible: Eq requires the driver column to
                     // be Unique, whose DDL constraint the DB enforces. Hitting
@@ -197,7 +226,10 @@ where
     if *done || !buf.is_empty() {
         return Ok(());
     }
-    let rows = cx.txn.query(&format!("FETCH FORWARD {FETCH_CHUNK} FROM \"{cursor}\""), &[])?;
+    let rows = cx.txn.query(
+        &format!("FETCH FORWARD {FETCH_CHUNK} FROM \"{cursor}\""),
+        &[],
+    )?;
     if rows.is_empty() {
         *done = true;
         return Ok(());

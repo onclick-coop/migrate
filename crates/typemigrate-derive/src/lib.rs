@@ -67,7 +67,9 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     }
     let table_name = table_name
         .ok_or_else(|| syn::Error::new_spanned(ident, "missing #[table = \"...\"] attribute"))?;
-    let version_id = version_id.map(|s| s.value()).unwrap_or_else(|| ident.to_string());
+    let version_id = version_id
+        .map(|s| s.value())
+        .unwrap_or_else(|| ident.to_string());
 
     // The generation witness label. Roots (`#[root]`) are generation 1
     // automatically; produced tables get theirs from `#[migration]` on the
@@ -116,7 +118,12 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 ));
             }
         },
-        _ => return Err(syn::Error::new_spanned(ident, "#[derive(Table)] requires a struct")),
+        _ => {
+            return Err(syn::Error::new_spanned(
+                ident,
+                "#[derive(Table)] requires a struct",
+            ));
+        }
     };
 
     // Markers implement the public `Column` trait with `type Table = <the
@@ -193,8 +200,10 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     // `Unique` evidence that the database does not actually enforce (in a
     // composite key no single column is unique), which would let unsound
     // joins compile.
-    let key_fields: Vec<_> =
-        fields.iter().filter(|f| f.attrs.iter().any(|a| a.path().is_ident("key"))).collect();
+    let key_fields: Vec<_> = fields
+        .iter()
+        .filter(|f| f.attrs.iter().any(|a| a.path().is_ident("key")))
+        .collect();
     if key_fields.len() > 1 {
         return Err(syn::Error::new_spanned(
             key_fields[1],
@@ -377,7 +386,11 @@ fn expand_migration(
         ));
     }
     let self_ty = &item.self_ty;
-    let trait_ident = &trait_path.segments.last().expect("non-empty trait path").ident;
+    let trait_ident = &trait_path
+        .segments
+        .last()
+        .expect("non-empty trait path")
+        .ident;
     let (constructor, witness) = match trait_ident.to_string().as_str() {
         // The generation witness: strict monotonicity along every edge,
         // asserted per impl at compile time — version-level cycles become
@@ -430,7 +443,10 @@ fn expand_migration(
     // the ledger uses it only to warn about post-application edits.
     let code_hash = {
         use quote::ToTokens;
-        format!("{:016x}", fnv1a64(item.to_token_stream().to_string().as_bytes()))
+        format!(
+            "{:016x}",
+            fnv1a64(item.to_token_stream().to_string().as_bytes())
+        )
     };
 
     Ok(quote! {

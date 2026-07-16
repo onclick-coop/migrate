@@ -13,7 +13,10 @@ fn t(table: &'static str, version: &'static str) -> TableRef {
 }
 
 fn schema_stub() -> Schema {
-    Schema { table: "stub", columns: vec![] }
+    Schema {
+        table: "stub",
+        columns: vec![],
+    }
 }
 
 fn run_stub(_: &mut StepContext<'_, '_>) -> Result<(), MigrateError> {
@@ -64,7 +67,10 @@ fn groups_forward_impls_sharing_a_from_version_into_one_step() {
 fn a_grouped_edge_welds_its_sources_into_one_step() {
     let graph = MigrationGraph::new(vec![
         // fan-in consumes both snapshots...
-        fwd(&[t("users", "UserV3"), t("addresses", "Address")], t("users", "UserV4")),
+        fwd(
+            &[t("users", "UserV3"), t("addresses", "Address")],
+            t("users", "UserV4"),
+        ),
         // ...so an independent consumer of one of them joins the same step
         fwd(&[t("addresses", "Address")], t("audit", "Audit")),
     ])
@@ -132,7 +138,10 @@ fn derives_genesis_roots_as_from_but_never_target() {
         fwd(&[t("users", "UserV2")], t("users", "UserV3")),
         fwd(&[t("users", "UserV2")], t("addresses", "Address")),
         // UserV2 is a reverse target; roots must consider forward edges only.
-        rev(&[t("users", "UserV3"), t("addresses", "Address")], t("users", "UserV2")),
+        rev(
+            &[t("users", "UserV3"), t("addresses", "Address")],
+            t("users", "UserV2"),
+        ),
     ])
     .unwrap();
     assert_eq!(graph.roots().to_vec(), vec![t("users", "UserV1")]);
@@ -144,7 +153,10 @@ fn step_is_reversible_only_with_full_reverse_coverage_of_its_sources() {
         fwd(&[t("users", "UserV1")], t("users", "UserV2")),
         fwd(&[t("users", "UserV2")], t("users", "UserV3")),
         fwd(&[t("users", "UserV2")], t("addresses", "Address")),
-        rev(&[t("users", "UserV3"), t("addresses", "Address")], t("users", "UserV2")),
+        rev(
+            &[t("users", "UserV3"), t("addresses", "Address")],
+            t("users", "UserV2"),
+        ),
     ])
     .unwrap();
     let steps = graph.steps();
@@ -163,7 +175,13 @@ fn rejects_two_edges_in_one_step_targeting_the_same_table() {
         fwd(&[t("users", "UserV2")], t("users", "UserV3b")),
     ])
     .unwrap_err();
-    assert!(matches!(err, GraphError::DuplicateTargetInStep { table: "users", .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            GraphError::DuplicateTargetInStep { table: "users", .. }
+        ),
+        "{err}"
+    );
 }
 
 #[test]
@@ -177,7 +195,16 @@ fn rejects_multiple_producers_of_one_version() {
         fwd(&[t("legacy", "LegacyB")], t("users", "UserX")),
     ])
     .unwrap_err();
-    assert!(matches!(err, GraphError::DuplicateProducer { version: "UserX", .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            GraphError::DuplicateProducer {
+                version: "UserX",
+                ..
+            }
+        ),
+        "{err}"
+    );
 }
 
 #[test]
@@ -201,7 +228,10 @@ fn rejects_ambiguous_name_claims_across_chain_positions() {
         fwd(&[t("legacy", "Legacy")], t("users", "UsersRebuilt")),
     ])
     .unwrap_err();
-    assert!(matches!(err, GraphError::AmbiguousNameClaim { table: "users" }), "{err}");
+    assert!(
+        matches!(err, GraphError::AmbiguousNameClaim { table: "users" }),
+        "{err}"
+    );
 }
 
 #[test]
@@ -211,7 +241,16 @@ fn rejects_cycles_within_a_color_class() {
         fwd(&[t("users", "UserV2")], t("users", "UserV1")),
     ])
     .unwrap_err();
-    assert!(matches!(err, GraphError::CycleInColor { color: "forward", .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            GraphError::CycleInColor {
+                color: "forward",
+                ..
+            }
+        ),
+        "{err}"
+    );
 }
 
 #[test]
@@ -229,7 +268,16 @@ fn rejects_step_level_cycles_introduced_by_grouping() {
         fwd(&[t("a", "A"), t("c", "C")], t("d", "D")),
     ])
     .unwrap_err();
-    assert!(matches!(err, GraphError::CycleInColor { color: "forward (steps)", .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            GraphError::CycleInColor {
+                color: "forward (steps)",
+                ..
+            }
+        ),
+        "{err}"
+    );
 }
 
 #[test]
@@ -264,7 +312,10 @@ fn rejects_reverse_edges_with_no_forward_mirror() {
         rev(&[t("users", "UserV3")], t("users", "UserV2")),
     ])
     .unwrap_err();
-    assert!(matches!(err, GraphError::ReverseWithoutForward { to: "UserV2", .. }), "{err}");
+    assert!(
+        matches!(err, GraphError::ReverseWithoutForward { to: "UserV2", .. }),
+        "{err}"
+    );
 
     // UserV1's step exists, but the reverse source isn't among its targets.
     let err = MigrationGraph::new(vec![
@@ -272,18 +323,33 @@ fn rejects_reverse_edges_with_no_forward_mirror() {
         rev(&[t("other", "Other")], t("users", "UserV1")),
     ])
     .unwrap_err();
-    assert!(matches!(err, GraphError::ReverseWithoutForward { from: "Other", .. }), "{err}");
+    assert!(
+        matches!(err, GraphError::ReverseWithoutForward { from: "Other", .. }),
+        "{err}"
+    );
 }
 
 #[test]
 fn rejects_partial_reverse_coverage() {
     // The fan-in consumed two tables; the down only rebuilds one of them.
     let err = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV3"), t("addresses", "Address")], t("users", "UserV4")),
+        fwd(
+            &[t("users", "UserV3"), t("addresses", "Address")],
+            t("users", "UserV4"),
+        ),
         rev(&[t("users", "UserV4")], t("users", "UserV3")),
     ])
     .unwrap_err();
-    assert!(matches!(err, GraphError::PartialReverseCoverage { missing: "Address", .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            GraphError::PartialReverseCoverage {
+                missing: "Address",
+                ..
+            }
+        ),
+        "{err}"
+    );
 }
 
 #[test]
@@ -322,7 +388,10 @@ fn full_table_lifecycle_split_then_fold_back() {
     assert!(!steps[0].reversible);
     assert!(steps[1].creates.is_empty());
     assert_eq!(steps[1].drops, vec!["addresses"]);
-    assert!(steps[1].reversible, "both sources rebuilt by separate downs");
+    assert!(
+        steps[1].reversible,
+        "both sources rebuilt by separate downs"
+    );
     assert_eq!(steps[1].reverse_edges.len(), 2);
     assert_eq!(graph.roots().to_vec(), vec![t("users", "U1")]);
 }

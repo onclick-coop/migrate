@@ -37,7 +37,10 @@ mod billing {
         type From = SettingsV0;
         type On = ();
         fn migrate(row: SettingsV0) -> impl IntoRows<Self> {
-            SettingsV1 { id: row.id, currency: "USD".into() }
+            SettingsV1 {
+                id: row.id,
+                currency: "USD".into(),
+            }
         }
     }
 }
@@ -75,7 +78,10 @@ mod notifications {
         type From = SettingsV0;
         type On = ();
         fn migrate(row: SettingsV0) -> impl IntoRows<Self> {
-            SettingsV1 { id: row.id, email_enabled: true }
+            SettingsV1 {
+                id: row.id,
+                email_enabled: true,
+            }
         }
     }
 }
@@ -86,7 +92,16 @@ fn version_id_collisions_across_types_are_rejected() {
     // The graph can: same version id, two producers. (The SettingsV0 roots
     // collide too; producer uniqueness fires first on the targets.)
     let err = MigrationGraph::from_registry().unwrap_err();
-    assert!(matches!(err, GraphError::DuplicateProducer { version: "SettingsV1", .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            GraphError::DuplicateProducer {
+                version: "SettingsV1",
+                ..
+            }
+        ),
+        "{err}"
+    );
 
     // The diagnostic names both culprit types by full path and the fix.
     let message = err.to_string();

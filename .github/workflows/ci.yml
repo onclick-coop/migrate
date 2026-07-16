@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: typemigrate
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Includes the compile-fail suite (blessed stderr is toolchain-pinned:
+      # on toolchain bumps, re-bless with TRYBUILD=overwrite) and both
+      # live-Postgres end-to-end suites via the service container.
+      - name: Test
+        run: cargo test --workspace
+        env:
+          TYPEMIGRATE_TEST_DB: postgres://postgres:typemigrate@localhost:5433/postgres
+
+      - name: Playground compiles
+        run: cargo build -p typemigrate --example playground

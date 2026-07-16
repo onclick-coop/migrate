@@ -1,7 +1,7 @@
 //! Smoke test for `#[derive(Table)]`: the emitted impls must match what the
 //! hand-written impls in worked_example.rs look like.
 
-use typemigrate::{Column, Entity, Id, SqlKind, Source, Table};
+use typemigrate::{Column, Entity, Id, Source, SqlKind, Table};
 
 struct Countries;
 impl Entity for Countries {
@@ -110,7 +110,11 @@ fn derive_emits_keyed_impl() {
     use typemigrate::Keyed;
     // The designated key is typed: Key names the marker, key() reads the row.
     assert_eq!(<<Country as Keyed>::Key as Column>::NAME, "id");
-    let row = Country { id: Id(42), name: "Erewhon".into(), motto: None };
+    let row = Country {
+        id: Id(42),
+        name: "Erewhon".into(),
+        motto: None,
+    };
     assert_eq!(row.key(), &Id(42));
 }
 
@@ -138,7 +142,11 @@ fn derive_handles_pub_super_structs() {
 
 #[test]
 fn root_tables_are_generation_one_automatically() {
-    assert_eq!(nested::ThingV1::GENERATION, 1, "#[root] implies generation 1");
+    assert_eq!(
+        nested::ThingV1::GENERATION,
+        1,
+        "#[root] implies generation 1"
+    );
 }
 
 #[test]

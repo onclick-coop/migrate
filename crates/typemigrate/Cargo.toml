@@ -1,7 +1,13 @@
 [package]
 name = "typemigrate"
+description = "Type-safe Postgres migrations: versioned structs, trait-impl migrations, derived orchestration"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 
 [features]
 default = ["derive"]

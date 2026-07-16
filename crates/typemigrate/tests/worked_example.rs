@@ -9,9 +9,9 @@
 //! ```
 
 use typemigrate::{
-    Column, ColumnDef, Entity, Eq, FromRow, Grouped, Id, IntoRows, JoinSpec, Migrate,
-    MigrateDown, MigrateError, MigrationGraph, Produced, Root, Schema, Source, SqlKind, Table,
-    TableRef, ToRow, migrations, postgres, table_ref,
+    Column, ColumnDef, Entity, Eq, FromRow, Grouped, Id, IntoRows, JoinSpec, Migrate, MigrateDown,
+    MigrateError, MigrationGraph, Produced, Root, Schema, Source, SqlKind, Table, TableRef, ToRow,
+    migrations, postgres, table_ref,
 };
 
 // Version-independent entities: ids are typed by these, not by version
@@ -42,11 +42,24 @@ macro_rules! row_codecs {
     };
 }
 
-row_codecs!(UserV1 { id, first_name, last_name, address });
-row_codecs!(UserV2 { id, full_name, address });
+row_codecs!(UserV1 {
+    id,
+    first_name,
+    last_name,
+    address
+});
+row_codecs!(UserV2 {
+    id,
+    full_name,
+    address
+});
 row_codecs!(UserV3 { id, full_name });
 row_codecs!(Address { id, user_id, line });
-row_codecs!(UserV4 { id, full_name, address_count });
+row_codecs!(UserV4 {
+    id,
+    full_name,
+    address_count
+});
 
 // ---------------------------------------------------------------------------
 // Version structs (nodes)
@@ -89,10 +102,30 @@ impl Table for UserV1 {
         Schema {
             table: "users",
             columns: vec![
-                ColumnDef { name: "id", kind: SqlKind::BigInt, nullable: false, primary_key: true },
-                ColumnDef { name: "first_name", kind: SqlKind::Text, nullable: false, primary_key: false },
-                ColumnDef { name: "last_name", kind: SqlKind::Text, nullable: false, primary_key: false },
-                ColumnDef { name: "address", kind: SqlKind::Text, nullable: false, primary_key: false },
+                ColumnDef {
+                    name: "id",
+                    kind: SqlKind::BigInt,
+                    nullable: false,
+                    primary_key: true,
+                },
+                ColumnDef {
+                    name: "first_name",
+                    kind: SqlKind::Text,
+                    nullable: false,
+                    primary_key: false,
+                },
+                ColumnDef {
+                    name: "last_name",
+                    kind: SqlKind::Text,
+                    nullable: false,
+                    primary_key: false,
+                },
+                ColumnDef {
+                    name: "address",
+                    kind: SqlKind::Text,
+                    nullable: false,
+                    primary_key: false,
+                },
             ],
         }
     }
@@ -115,9 +148,24 @@ impl Table for UserV2 {
         Schema {
             table: "users",
             columns: vec![
-                ColumnDef { name: "id", kind: SqlKind::BigInt, nullable: false, primary_key: true },
-                ColumnDef { name: "full_name", kind: SqlKind::Text, nullable: false, primary_key: false },
-                ColumnDef { name: "address", kind: SqlKind::Text, nullable: true, primary_key: false },
+                ColumnDef {
+                    name: "id",
+                    kind: SqlKind::BigInt,
+                    nullable: false,
+                    primary_key: true,
+                },
+                ColumnDef {
+                    name: "full_name",
+                    kind: SqlKind::Text,
+                    nullable: false,
+                    primary_key: false,
+                },
+                ColumnDef {
+                    name: "address",
+                    kind: SqlKind::Text,
+                    nullable: true,
+                    primary_key: false,
+                },
             ],
         }
     }
@@ -140,8 +188,18 @@ impl Table for UserV3 {
         Schema {
             table: "users",
             columns: vec![
-                ColumnDef { name: "id", kind: SqlKind::BigInt, nullable: false, primary_key: true },
-                ColumnDef { name: "full_name", kind: SqlKind::Text, nullable: false, primary_key: false },
+                ColumnDef {
+                    name: "id",
+                    kind: SqlKind::BigInt,
+                    nullable: false,
+                    primary_key: true,
+                },
+                ColumnDef {
+                    name: "full_name",
+                    kind: SqlKind::Text,
+                    nullable: false,
+                    primary_key: false,
+                },
             ],
         }
     }
@@ -164,9 +222,24 @@ impl Table for Address {
         Schema {
             table: "addresses",
             columns: vec![
-                ColumnDef { name: "id", kind: SqlKind::BigInt, nullable: false, primary_key: true },
-                ColumnDef { name: "user_id", kind: SqlKind::BigInt, nullable: false, primary_key: false },
-                ColumnDef { name: "line", kind: SqlKind::Text, nullable: false, primary_key: false },
+                ColumnDef {
+                    name: "id",
+                    kind: SqlKind::BigInt,
+                    nullable: false,
+                    primary_key: true,
+                },
+                ColumnDef {
+                    name: "user_id",
+                    kind: SqlKind::BigInt,
+                    nullable: false,
+                    primary_key: false,
+                },
+                ColumnDef {
+                    name: "line",
+                    kind: SqlKind::Text,
+                    nullable: false,
+                    primary_key: false,
+                },
             ],
         }
     }
@@ -200,9 +273,24 @@ impl Table for UserV4 {
         Schema {
             table: "users",
             columns: vec![
-                ColumnDef { name: "id", kind: SqlKind::BigInt, nullable: false, primary_key: true },
-                ColumnDef { name: "full_name", kind: SqlKind::Text, nullable: false, primary_key: false },
-                ColumnDef { name: "address_count", kind: SqlKind::BigInt, nullable: false, primary_key: false },
+                ColumnDef {
+                    name: "id",
+                    kind: SqlKind::BigInt,
+                    nullable: false,
+                    primary_key: true,
+                },
+                ColumnDef {
+                    name: "full_name",
+                    kind: SqlKind::Text,
+                    nullable: false,
+                    primary_key: false,
+                },
+                ColumnDef {
+                    name: "address_count",
+                    kind: SqlKind::BigInt,
+                    nullable: false,
+                    primary_key: false,
+                },
             ],
         }
     }
@@ -262,7 +350,10 @@ impl Migrate for UserV3 {
     type From = UserV2;
     type On = ();
     fn migrate(row: UserV2) -> impl IntoRows<Self> {
-        UserV3 { id: row.id, full_name: row.full_name }
+        UserV3 {
+            id: row.id,
+            full_name: row.full_name,
+        }
     }
 }
 
@@ -299,9 +390,17 @@ impl MigrateDown for UserV2 {
         match group {
             Grouped::Matched(user, addresses) => {
                 let address = (!addresses.is_empty()).then(|| {
-                    addresses.iter().map(|a| a.line.as_str()).collect::<Vec<_>>().join("\n")
+                    addresses
+                        .iter()
+                        .map(|a| a.line.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 });
-                Ok(Some(UserV2 { id: user.id, full_name: user.full_name, address }))
+                Ok(Some(UserV2 {
+                    id: user.id,
+                    full_name: user.full_name,
+                    address,
+                }))
             }
             Grouped::Orphans(addresses) => Err(MigrateError::new(format!(
                 "{} address rows reference no user",
@@ -396,19 +495,34 @@ fn v2_to_address_fans_out_per_line() {
 
 #[test]
 fn v2_to_address_filters_missing_addresses() {
-    let out = Address::migrate(UserV2 { id: Id(7), full_name: "Ada".into(), address: None })
-        .into_rows()
-        .unwrap();
+    let out = Address::migrate(UserV2 {
+        id: Id(7),
+        full_name: "Ada".into(),
+        address: None,
+    })
+    .into_rows()
+    .unwrap();
     assert!(out.is_empty());
 }
 
 #[test]
 fn down_rejoins_users_and_addresses() {
     let out = UserV2::migrate_down(Grouped::Matched(
-        UserV3 { id: Id(7), full_name: "Ada Lovelace".into() },
+        UserV3 {
+            id: Id(7),
+            full_name: "Ada Lovelace".into(),
+        },
         vec![
-            Address { id: Id(70), user_id: Id(7), line: "12 Analytical Row".into() },
-            Address { id: Id(71), user_id: Id(7), line: "London".into() },
+            Address {
+                id: Id(70),
+                user_id: Id(7),
+                line: "12 Analytical Row".into(),
+            },
+            Address {
+                id: Id(71),
+                user_id: Id(7),
+                line: "London".into(),
+            },
         ],
     ))
     .into_rows()
@@ -444,12 +558,19 @@ fn registration_yields_flat_typed_edges() {
     assert_eq!(edges[0].from, vec![table_ref::<UserV1>()]);
     assert_eq!(edges[0].to, table_ref::<UserV2>());
     assert_eq!(edges[2].to, table_ref::<Address>());
-    assert!(edges[..3].iter().all(|e| e.color == typemigrate::EdgeColor::Forward));
+    assert!(
+        edges[..3]
+            .iter()
+            .all(|e| e.color == typemigrate::EdgeColor::Forward)
+    );
 
     // The Grouped down registers one edge with two in-tables.
     let down = &edges[3];
     assert_eq!(down.color, typemigrate::EdgeColor::Reverse);
-    assert_eq!(down.from, vec![table_ref::<UserV3>(), table_ref::<Address>()]);
+    assert_eq!(
+        down.from,
+        vec![table_ref::<UserV3>(), table_ref::<Address>()]
+    );
     assert_eq!(down.to, table_ref::<UserV2>());
 }
 
@@ -491,7 +612,9 @@ fn connect_and_reset(schema: &str) -> Option<postgres::Client> {
 /// Simulate *adoption* of a pre-typemigrate database: the users table already
 /// exists at V1 with data, and the frontier is declared by hand.
 fn adopt_users_at_v1(client: &mut postgres::Client) {
-    client.execute(&UserV1::schema().create_sql(None), &[]).unwrap();
+    client
+        .execute(&UserV1::schema().create_sql(None), &[])
+        .unwrap();
     client
         .execute(
             "INSERT INTO users (id, first_name, last_name, address) VALUES \
@@ -512,7 +635,9 @@ fn adopt_users_at_v1(client: &mut postgres::Client) {
 
 #[test]
 fn end_to_end_against_postgres() {
-    let Some(mut client) = connect_and_reset("tm_e2e") else { return };
+    let Some(mut client) = connect_and_reset("tm_e2e") else {
+        return;
+    };
     adopt_users_at_v1(&mut client);
 
     let graph = MigrationGraph::new(migrations! {
@@ -528,7 +653,9 @@ fn end_to_end_against_postgres() {
     let stmt = client.prepare("SELECT * FROM users").unwrap();
     let columns: Vec<&str> = stmt.columns().iter().map(|c| c.name()).collect();
     assert_eq!(columns, vec!["id", "full_name"]);
-    let users = client.query("SELECT id, full_name FROM users ORDER BY id", &[]).unwrap();
+    let users = client
+        .query("SELECT id, full_name FROM users ORDER BY id", &[])
+        .unwrap();
     let names: Vec<String> = users.iter().map(|r| r.get("full_name")).collect();
     assert_eq!(names, vec!["Ada Lovelace", "Grace Hopper", "Alan Turing"]);
 
@@ -536,8 +663,10 @@ fn end_to_end_against_postgres() {
     let addresses = client
         .query("SELECT user_id, line FROM addresses ORDER BY id", &[])
         .unwrap();
-    let lines: Vec<(i64, String)> =
-        addresses.iter().map(|r| (r.get("user_id"), r.get("line"))).collect();
+    let lines: Vec<(i64, String)> = addresses
+        .iter()
+        .map(|r| (r.get("user_id"), r.get("line")))
+        .collect();
     assert_eq!(
         lines,
         vec![
@@ -549,10 +678,15 @@ fn end_to_end_against_postgres() {
 
     // Ledger: frontier moved, log appended.
     let frontier = client
-        .query("SELECT table_name, version FROM _typemigrate_frontier ORDER BY table_name", &[])
+        .query(
+            "SELECT table_name, version FROM _typemigrate_frontier ORDER BY table_name",
+            &[],
+        )
         .unwrap();
-    let frontier: Vec<(String, String)> =
-        frontier.iter().map(|r| (r.get("table_name"), r.get("version"))).collect();
+    let frontier: Vec<(String, String)> = frontier
+        .iter()
+        .map(|r| (r.get("table_name"), r.get("version")))
+        .collect();
     assert_eq!(
         frontier,
         vec![
@@ -561,7 +695,10 @@ fn end_to_end_against_postgres() {
         ]
     );
     let log = client
-        .query("SELECT direction, status FROM _typemigrate_log ORDER BY seq", &[])
+        .query(
+            "SELECT direction, status FROM _typemigrate_log ORDER BY seq",
+            &[],
+        )
         .unwrap();
     assert_eq!(log.len(), 2);
     assert!(log.iter().all(|r| {
@@ -577,7 +714,10 @@ fn end_to_end_against_postgres() {
     // An orphan address (no matching user) and one group bigger than a
     // fetch chunk (2500 rows) stress the orphan arm and chunk-spanning.
     client
-        .execute("INSERT INTO addresses (id, user_id, line) VALUES (99, 404, 'nowhere')", &[])
+        .execute(
+            "INSERT INTO addresses (id, user_id, line) VALUES (99, 404, 'nowhere')",
+            &[],
+        )
         .unwrap();
     client
         .execute(
@@ -596,10 +736,15 @@ fn end_to_end_against_postgres() {
     assert_eq!(applied, 1, "only the fan-in step is pending");
 
     let users = client
-        .query("SELECT id, full_name, address_count FROM users ORDER BY id", &[])
+        .query(
+            "SELECT id, full_name, address_count FROM users ORDER BY id",
+            &[],
+        )
         .unwrap();
-    let rows: Vec<(i64, String, i64)> =
-        users.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+    let rows: Vec<(i64, String, i64)> = users
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
     assert_eq!(
         rows,
         vec![
@@ -611,15 +756,22 @@ fn end_to_end_against_postgres() {
     );
 
     // addresses was folded in and dropped by the same swap txn.
-    let gone: Option<String> =
-        client.query_one("SELECT to_regclass('tm_e2e.addresses')::text", &[]).unwrap().get(0);
+    let gone: Option<String> = client
+        .query_one("SELECT to_regclass('tm_e2e.addresses')::text", &[])
+        .unwrap()
+        .get(0);
     assert_eq!(gone, None, "addresses table dropped");
 
     let frontier = client
-        .query("SELECT table_name, version FROM _typemigrate_frontier ORDER BY table_name", &[])
+        .query(
+            "SELECT table_name, version FROM _typemigrate_frontier ORDER BY table_name",
+            &[],
+        )
         .unwrap();
-    let frontier: Vec<(String, String)> =
-        frontier.iter().map(|r| (r.get("table_name"), r.get("version"))).collect();
+    let frontier: Vec<(String, String)> = frontier
+        .iter()
+        .map(|r| (r.get("table_name"), r.get("version")))
+        .collect();
     assert_eq!(frontier, vec![("users".to_string(), "UserV4".to_string())]);
 
     let applied = typemigrate::Runner::new(&mut client).up(&graph2).unwrap();
@@ -635,8 +787,12 @@ fn bulk_throughput_against_postgres() {
         eprintln!("skipping bulk_throughput_against_postgres: TYPEMIGRATE_BULK not set");
         return;
     }
-    let Some(mut client) = connect_and_reset("tm_bulk") else { return };
-    client.execute(&UserV1::schema().create_sql(None), &[]).unwrap();
+    let Some(mut client) = connect_and_reset("tm_bulk") else {
+        return;
+    };
+    client
+        .execute(&UserV1::schema().create_sql(None), &[])
+        .unwrap();
     client
         .execute(
             "INSERT INTO users (id, first_name, last_name, address) \
@@ -645,7 +801,9 @@ fn bulk_throughput_against_postgres() {
             &[],
         )
         .unwrap();
-    typemigrate::Runner::new(&mut client).ensure_ledger().unwrap();
+    typemigrate::Runner::new(&mut client)
+        .ensure_ledger()
+        .unwrap();
     client
         .execute(
             "INSERT INTO _typemigrate_frontier (table_name, version) VALUES ('users', 'UserV1')",
@@ -660,9 +818,15 @@ fn bulk_throughput_against_postgres() {
     .unwrap();
     let start = std::time::Instant::now();
     assert_eq!(typemigrate::Runner::new(&mut client).up(&graph).unwrap(), 2);
-    eprintln!("bulk up: 100k users -> V3 + addresses (300k rows written) in {:?}", start.elapsed());
+    eprintln!(
+        "bulk up: 100k users -> V3 + addresses (300k rows written) in {:?}",
+        start.elapsed()
+    );
 
-    let count: i64 = client.query_one("SELECT count(*) FROM addresses", &[]).unwrap().get(0);
+    let count: i64 = client
+        .query_one("SELECT count(*) FROM addresses", &[])
+        .unwrap()
+        .get(0);
     assert_eq!(count, 100_000);
 }
 
@@ -672,7 +836,9 @@ fn bulk_throughput_against_postgres() {
 /// for what #[migration] does at expansion time).
 #[test]
 fn code_hash_drift_against_postgres() {
-    let Some(mut client) = connect_and_reset("tm_drift") else { return };
+    let Some(mut client) = connect_and_reset("tm_drift") else {
+        return;
+    };
     adopt_users_at_v1(&mut client);
 
     let mut edges = migrations! {
@@ -692,16 +858,29 @@ fn code_hash_drift_against_postgres() {
         .iter()
         .map(|r| r.get("code_hash"))
         .collect();
-    assert_eq!(hashes, vec!["cafebabecafebabe", "cafebabecafebabe+cafebabecafebabe"]);
+    assert_eq!(
+        hashes,
+        vec!["cafebabecafebabe", "cafebabecafebabe+cafebabecafebabe"]
+    );
 
     // In-sync graph: no drift.
-    assert!(typemigrate::Runner::new(&mut client).check_drift(&graph).unwrap().is_empty());
+    assert!(
+        typemigrate::Runner::new(&mut client)
+            .check_drift(&graph)
+            .unwrap()
+            .is_empty()
+    );
 
     // Simulate an edited body: the logged hash no longer matches.
     client
-        .execute("UPDATE _typemigrate_log SET code_hash = 'stale' WHERE seq = 2", &[])
+        .execute(
+            "UPDATE _typemigrate_log SET code_hash = 'stale' WHERE seq = 2",
+            &[],
+        )
         .unwrap();
-    let warnings = typemigrate::Runner::new(&mut client).check_drift(&graph).unwrap();
+    let warnings = typemigrate::Runner::new(&mut client)
+        .check_drift(&graph)
+        .unwrap();
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("[UserV2]"), "{}", warnings[0]);
     assert!(warnings[0].contains("NOT be re-run"), "{}", warnings[0]);
@@ -718,7 +897,9 @@ fn code_hash_drift_against_postgres() {
 fn down_and_reapply_against_postgres() {
     use typemigrate::{DownTo, Runner, Target};
 
-    let Some(mut client) = connect_and_reset("tm_down") else { return };
+    let Some(mut client) = connect_and_reset("tm_down") else {
+        return;
+    };
     adopt_users_at_v1(&mut client);
 
     let graph = MigrationGraph::new(migrations! {
@@ -733,7 +914,9 @@ fn down_and_reapply_against_postgres() {
     // absent) are visible before execution.
     {
         let mut runner = Runner::new(&mut client);
-        let plan = runner.plan_sync(&graph, &Target::heads().pin::<UserV2>()).unwrap();
+        let plan = runner
+            .plan_sync(&graph, &Target::heads().pin::<UserV2>())
+            .unwrap();
         assert_eq!(plan.downs.len(), 1);
         assert!(plan.ups.is_empty());
         assert_eq!(plan.downs[0].reverts.len(), 2);
@@ -751,7 +934,9 @@ fn down_and_reapply_against_postgres() {
     let stmt = client.prepare("SELECT * FROM users").unwrap();
     let columns: Vec<&str> = stmt.columns().iter().map(|c| c.name()).collect();
     assert_eq!(columns, vec!["id", "full_name", "address"]);
-    let users = client.query("SELECT id, address FROM users ORDER BY id", &[]).unwrap();
+    let users = client
+        .query("SELECT id, address FROM users ORDER BY id", &[])
+        .unwrap();
     let addresses: Vec<Option<String>> = users.iter().map(|r| r.get("address")).collect();
     assert_eq!(
         addresses,
@@ -764,11 +949,16 @@ fn down_and_reapply_against_postgres() {
             None,
         ]
     );
-    let gone: Option<String> =
-        client.query_one("SELECT to_regclass('tm_down.addresses')::text", &[]).unwrap().get(0);
+    let gone: Option<String> = client
+        .query_one("SELECT to_regclass('tm_down.addresses')::text", &[])
+        .unwrap()
+        .get(0);
     assert_eq!(gone, None, "addresses dropped by the down");
     let frontier: Vec<(String, String)> = client
-        .query("SELECT table_name, version FROM _typemigrate_frontier ORDER BY table_name", &[])
+        .query(
+            "SELECT table_name, version FROM _typemigrate_frontier ORDER BY table_name",
+            &[],
+        )
         .unwrap()
         .iter()
         .map(|r| (r.get("table_name"), r.get("version")))
@@ -797,8 +987,10 @@ fn down_and_reapply_against_postgres() {
         assert_eq!((report.reverted, report.applied), (0, 1));
     }
     assert_eq!(Runner::new(&mut client).up(&graph).unwrap(), 0);
-    let count: i64 =
-        client.query_one("SELECT count(*) FROM addresses", &[]).unwrap().get(0);
+    let count: i64 = client
+        .query_one("SELECT count(*) FROM addresses", &[])
+        .unwrap()
+        .get(0);
     assert_eq!(count, 3);
     let step_ids: Vec<String> = client
         .query("SELECT step_id FROM _typemigrate_log ORDER BY seq", &[])
@@ -808,7 +1000,10 @@ fn down_and_reapply_against_postgres() {
         .collect();
     assert_eq!(step_ids.len(), 4);
     assert_eq!(step_ids[1], step_ids[2], "down mirrors the same step id");
-    assert_eq!(step_ids[1], step_ids[3], "re-applied step keeps its identity");
+    assert_eq!(
+        step_ids[1], step_ids[3],
+        "re-applied step keeps its identity"
+    );
 
     // Pin edge cases.
     let mut runner = Runner::new(&mut client);
@@ -816,11 +1011,15 @@ fn down_and_reapply_against_postgres() {
     let plan = runner.plan_down(&graph, DownTo::LastRun).unwrap();
     assert_eq!(plan.entries.len(), 1);
     // Pinning at the current state is a no-op plan.
-    let plan = runner.plan_sync(&graph, &Target::heads().pin::<UserV3>()).unwrap();
+    let plan = runner
+        .plan_sync(&graph, &Target::heads().pin::<UserV3>())
+        .unwrap();
     assert!(plan.is_empty());
     // Pinning to V1 needs the V1->V2 step reverted, which has no down:
     // refused, named.
-    let err = runner.plan_sync(&graph, &Target::heads().pin::<UserV1>()).unwrap_err();
+    let err = runner
+        .plan_sync(&graph, &Target::heads().pin::<UserV1>())
+        .unwrap_err();
     assert!(err.message().contains("UserV1"), "{err}");
     assert!(err.message().contains("reverse coverage"), "{err}");
     // Pinning one table twice is contradictory.
@@ -831,11 +1030,15 @@ fn down_and_reapply_against_postgres() {
 
     // The frontier config's tuple drives sync directly (its third hat):
     // exactly the current declared state is a no-op plan...
-    let plan = runner.plan_sync(&graph, &Target::exactly::<(UserV3, Address)>()).unwrap();
+    let plan = runner
+        .plan_sync(&graph, &Target::exactly::<(UserV3, Address)>())
+        .unwrap();
     assert!(plan.is_empty());
     // ...an old commit's declared state is a rollback — complete even
     // though addresses goes unmentioned, because unwinding removes it.
-    let plan = runner.plan_sync(&graph, &Target::exactly::<(UserV2,)>()).unwrap();
+    let plan = runner
+        .plan_sync(&graph, &Target::exactly::<(UserV2,)>())
+        .unwrap();
     assert_eq!(plan.downs.len(), 1);
     assert_eq!(
         plan.frontier,
@@ -843,7 +1046,9 @@ fn down_and_reapply_against_postgres() {
     );
     // ...and a declaration that misses a live table is caught, not silently
     // partial.
-    let err = runner.plan_sync(&graph, &Target::exactly::<(UserV3,)>()).unwrap_err();
+    let err = runner
+        .plan_sync(&graph, &Target::exactly::<(UserV3,)>())
+        .unwrap_err();
     assert!(err.message().contains("`addresses`"), "{err}");
     assert!(err.message().contains("does not include"), "{err}");
 }
@@ -857,7 +1062,10 @@ fn declared_frontier_checks_against_graph_heads() {
     .unwrap();
 
     // heads = the frontier a full up-walk ends at.
-    assert_eq!(graph.heads(), vec![table_ref::<Address>(), table_ref::<UserV3>()]);
+    assert_eq!(
+        graph.heads(),
+        vec![table_ref::<Address>(), table_ref::<UserV3>()]
+    );
 
     // The declaration matching the heads passes (tuple order is irrelevant).
     graph.check_frontier::<(UserV3, Address)>().unwrap();
@@ -865,7 +1073,10 @@ fn declared_frontier_checks_against_graph_heads() {
 
     // Declaring a non-head version: caught, named.
     let err = graph.check_frontier::<(UserV2, Address)>().unwrap_err();
-    assert!(err.to_string().contains("`users` is declared at `UserV2`"), "{err}");
+    assert!(
+        err.to_string().contains("`users` is declared at `UserV2`"),
+        "{err}"
+    );
     assert!(err.to_string().contains("`UserV3`"), "{err}");
 
     // Forgetting a live table: caught, named.
@@ -874,7 +1085,9 @@ fn declared_frontier_checks_against_graph_heads() {
     assert!(err.to_string().contains("not declared"), "{err}");
 
     // Declaring two versions of one table: caught.
-    let err = graph.check_frontier::<(UserV3, Address, UserV1)>().unwrap_err();
+    let err = graph
+        .check_frontier::<(UserV3, Address, UserV1)>()
+        .unwrap_err();
     assert!(err.to_string().contains("declared more than once"), "{err}");
 }
 

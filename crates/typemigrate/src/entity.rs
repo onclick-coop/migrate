@@ -125,7 +125,11 @@ impl<E: Entity> ToSql for Id<E>
 where
     E::Raw: ToSql,
 {
-    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+    fn to_sql(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
         self.0.to_sql(ty, out)
     }
     fn accepts(ty: &Type) -> bool {

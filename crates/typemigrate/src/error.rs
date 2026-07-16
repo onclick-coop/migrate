@@ -11,7 +11,9 @@ pub struct MigrateError {
 
 impl MigrateError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self {
+            message: message.into(),
+        }
     }
 
     pub fn message(&self) -> &str {

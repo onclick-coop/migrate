@@ -63,7 +63,11 @@ pub enum GraphError {
     /// identity (fix with `#[version(id = "...")]`), and hand-built edge
     /// lists bypass coherence entirely. (Identical re-registrations of the
     /// SAME type are deduplicated before this check.)
-    DuplicateProducer { version: &'static str, first: &'static str, second: &'static str },
+    DuplicateProducer {
+        version: &'static str,
+        first: &'static str,
+        second: &'static str,
+    },
     /// A physical `NAME` is claimed at ambiguous chain positions: more than
     /// one version claiming `NAME` is a "chain head" (not produced by a step
     /// that consumes another claimant of `NAME`), so their relative order —
@@ -71,11 +75,17 @@ pub enum GraphError {
     AmbiguousNameClaim { table: &'static str },
     /// A cycle exists within a single color class (or among the atomic steps
     /// after grouping, which contracts versions consumed together).
-    CycleInColor { color: &'static str, at: &'static str },
+    CycleInColor {
+        color: &'static str,
+        at: &'static str,
+    },
     /// A reverse edge has no forward step to mirror: its target must be a
     /// source of some forward step, and all its sources must be targets of
     /// that same step.
-    ReverseWithoutForward { from: &'static str, to: &'static str },
+    ReverseWithoutForward {
+        from: &'static str,
+        to: &'static str,
+    },
     /// Reverse edges cover only part of a forward step's source tables.
     PartialReverseCoverage { step: String, missing: &'static str },
     /// The declared frontier does not match the graph's derived heads.
@@ -88,9 +98,16 @@ impl fmt::Display for GraphError {
             Self::DuplicateTargetInStep { step, table } => {
                 write!(f, "step [{step}]: two edges target table `{table}`")
             }
-            Self::DuplicateProducer { version, first, second } => {
+            Self::DuplicateProducer {
+                version,
+                first,
+                second,
+            } => {
                 if first == second {
-                    write!(f, "version `{version}` (type `{first}`) is registered more than once")
+                    write!(
+                        f,
+                        "version `{version}` (type `{first}`) is registered more than once"
+                    )
                 } else {
                     write!(
                         f,
@@ -109,10 +126,16 @@ impl fmt::Display for GraphError {
                 write!(f, "reverse edge `{from}` -> `{to}` mirrors no forward step")
             }
             Self::PartialReverseCoverage { step, missing } => {
-                write!(f, "step [{step}]: down impls do not reconstruct `{missing}`")
+                write!(
+                    f,
+                    "step [{step}]: down impls do not reconstruct `{missing}`"
+                )
             }
             Self::FrontierMismatch { detail } => {
-                write!(f, "declared frontier does not match the graph's heads: {detail}")
+                write!(
+                    f,
+                    "declared frontier does not match the graph's heads: {detail}"
+                )
             }
         }
     }
@@ -149,7 +172,11 @@ impl MigrationGraph {
             ))
         });
         let (steps, roots) = derive(&edges)?;
-        Ok(Self { edges, steps, roots })
+        Ok(Self {
+            edges,
+            steps,
+            roots,
+        })
     }
 
     /// Build the graph from every `#[migration]`-annotated impl linked into
@@ -162,7 +189,11 @@ impl MigrationGraph {
             .map(|registered| (registered.0)())
             .collect();
         edges.sort_by_key(|e| {
-            (e.to.version, e.from.first().map(|f| f.version), e.color == EdgeColor::Reverse)
+            (
+                e.to.version,
+                e.from.first().map(|f| f.version),
+                e.color == EdgeColor::Reverse,
+            )
         });
         Self::new(edges)
     }
@@ -230,7 +261,11 @@ struct Skeleton {
 }
 
 fn step_label(sources: &[TableRef]) -> String {
-    sources.iter().map(|s| s.version).collect::<Vec<_>>().join("+")
+    sources
+        .iter()
+        .map(|s| s.version)
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphError> {
@@ -308,7 +343,11 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
                 }
                 targets.push(edges[i].to);
             }
-            Skeleton { edges: edge_ixs, sources, targets }
+            Skeleton {
+                edges: edge_ixs,
+                sources,
+                targets,
+            }
         })
         .collect();
 
@@ -433,7 +472,11 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
         if coverage[si].is_empty() {
             continue; // no downs at all: irreversible, not an error
         }
-        if let Some(missing) = s.sources.iter().find(|src| !coverage[si].contains(&src.version)) {
+        if let Some(missing) = s
+            .sources
+            .iter()
+            .find(|src| !coverage[si].contains(&src.version))
+        {
             return Err(GraphError::PartialReverseCoverage {
                 step: step_label(&s.sources),
                 missing: missing.version,
@@ -525,7 +568,10 @@ fn check_color_dag(
         }
     }
     if processed < n {
-        let at = (0..n).find(|&i| !done[i]).map(|i| versions[i]).expect("cycle member");
+        let at = (0..n)
+            .find(|&i| !done[i])
+            .map(|i| versions[i])
+            .expect("cycle member");
         return Err(GraphError::CycleInColor { color, at });
     }
     Ok(())

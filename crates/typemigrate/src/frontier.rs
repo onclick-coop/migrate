@@ -191,5 +191,9 @@ pub(crate) fn diff_frontier(
         ));
     }
 
-    if problems.is_empty() { None } else { Some(problems.join("; ")) }
+    if problems.is_empty() {
+        None
+    } else {
+        Some(problems.join("; "))
+    }
 }

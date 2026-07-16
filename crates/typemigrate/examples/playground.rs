@@ -89,11 +89,15 @@ mod migrations {
 
     #[migration]
     impl Migrate for UserV3 {
-      type From = UserV2;
-      type On = ();
-      fn migrate(row: Self::From) -> impl IntoRows<Self> {
-          UserV3 { id: row.id, display_name: row.shouty_name, name: row.name }
-      }
+        type From = UserV2;
+        type On = ();
+        fn migrate(row: Self::From) -> impl IntoRows<Self> {
+            UserV3 {
+                id: row.id,
+                display_name: row.shouty_name,
+                name: row.name,
+            }
+        }
     }
 
     #[migration]
@@ -101,7 +105,11 @@ mod migrations {
         type From = UserV1;
         type On = ();
         fn migrate(row: Self::From) -> impl IntoRows<Self> {
-            UserV2 { id: row.id, shouty_name: row.name.to_uppercase(), name: row.name }
+            UserV2 {
+                id: row.id,
+                shouty_name: row.name.to_uppercase(),
+                name: row.name,
+            }
         }
     }
 
@@ -129,7 +137,11 @@ mod migrations {
         type From = BooksV1;
         type On = ();
         fn migrate(row: Self::From) -> impl IntoRows<Self> {
-            BooksV2 { id: row.id, author: row.author, name: row.name }
+            BooksV2 {
+                id: row.id,
+                author: row.author,
+                name: row.name,
+            }
         }
     }
 }
@@ -183,9 +195,14 @@ fn main() {
                  SET search_path TO playground;",
             )
             .unwrap();
-        client.execute(&migrations::UserV1::schema().create_sql(None), &[]).unwrap();
         client
-            .execute("INSERT INTO users (id, name) VALUES (1, 'ada'), (2, 'grace'), (3, 'alan')", &[])
+            .execute(&migrations::UserV1::schema().create_sql(None), &[])
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO users (id, name) VALUES (1, 'ada'), (2, 'grace'), (3, 'alan')",
+                &[],
+            )
             .unwrap();
         Runner::new(&mut client).ensure_ledger().unwrap();
         client
@@ -199,7 +216,11 @@ fn main() {
 
     // Writing a #[migration] impl above IS the registration.
     let graph = MigrationGraph::from_registry().expect("graph must validate");
-    println!("graph: {} edge(s), {} step(s)", graph.edges().len(), graph.steps().len());
+    println!(
+        "graph: {} edge(s), {} step(s)",
+        graph.edges().len(),
+        graph.steps().len()
+    );
 
     // THE TIE, leg 1 (CI): the declared frontier — the same aliases the app
     // uses — must be exactly the graph's heads. Catches "migrated but not
@@ -214,7 +235,9 @@ fn main() {
     // real graph. Right check for the style: runtime, against the actual
     // registry. All of these checks are optional assertions — the frontier
     // itself is always derived from the graph, declared or not.)
-    graph.check_frontier::<(User, Book)>().expect("frontier config is out of date");
+    graph
+        .check_frontier::<(User, Book)>()
+        .expect("frontier config is out of date");
 
     let applied = Runner::new(&mut client).up(&graph).unwrap();
     println!("applied {applied} step(s)");

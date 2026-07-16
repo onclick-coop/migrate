@@ -36,7 +36,11 @@ impl Migrate for WidgetV2 {
     type From = WidgetV1;
     type On = ();
     fn migrate(row: WidgetV1) -> impl IntoRows<Self> {
-        WidgetV2 { id: row.id, name: row.name, shiny: false }
+        WidgetV2 {
+            id: row.id,
+            name: row.name,
+            shiny: false,
+        }
     }
 }
 
@@ -50,7 +54,10 @@ impl MigrateDown for WidgetV1 {
     type From = WidgetV2;
     type On = ();
     fn migrate_down(row: WidgetV2) -> impl IntoRows<Self> {
-        WidgetV1 { id: row.id, name: row.name }
+        WidgetV1 {
+            id: row.id,
+            name: row.name,
+        }
     }
 }
 
@@ -60,10 +67,18 @@ fn impls_self_register_with_type_derived_color() {
     assert_eq!(graph.edges().len(), 2);
 
     // Color comes from which trait each block implements — no marking.
-    let forward = graph.edges().iter().find(|e| e.color == EdgeColor::Forward).unwrap();
+    let forward = graph
+        .edges()
+        .iter()
+        .find(|e| e.color == EdgeColor::Forward)
+        .unwrap();
     assert_eq!(forward.from[0].version, "WidgetV1");
     assert_eq!(forward.to.version, "WidgetV2");
-    let reverse = graph.edges().iter().find(|e| e.color == EdgeColor::Reverse).unwrap();
+    let reverse = graph
+        .edges()
+        .iter()
+        .find(|e| e.color == EdgeColor::Reverse)
+        .unwrap();
     assert_eq!(reverse.from[0].version, "WidgetV2");
     assert_eq!(reverse.to.version, "WidgetV1");
 
@@ -73,10 +88,16 @@ fn impls_self_register_with_type_derived_color() {
     assert_eq!(WidgetV2::GENERATION, 2);
 
     // #[migration] stamps a token hash on every edge (drift detection).
-    assert!(graph.edges().iter().all(|e| e.code_hash.len() == 16), "hex fnv-1a 64");
+    assert!(
+        graph.edges().iter().all(|e| e.code_hash.len() == 16),
+        "hex fnv-1a 64"
+    );
 
     // Full derivation runs on the collected edges.
     assert_eq!(graph.steps().len(), 1);
     assert!(graph.steps()[0].reversible);
-    assert_eq!(graph.roots().to_vec(), vec![typemigrate::table_ref::<WidgetV1>()]);
+    assert_eq!(
+        graph.roots().to_vec(),
+        vec![typemigrate::table_ref::<WidgetV1>()]
+    );
 }

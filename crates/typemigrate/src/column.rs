@@ -43,8 +43,8 @@ pub trait Unique: Column {}
 pub struct Eq<L, R>(PhantomData<(L, R)>);
 
 /// Join declaration for a `Migrate::From` source: `()` for single sources,
-/// [`Eq`] for `Grouped` sources. The bounds tie the columns to the correct
-/// tables and force both sides to the same `SqlType`.
+/// [`Eq`](struct@Eq) for `Grouped` sources. The bounds tie the columns to
+/// the correct tables and force both sides to the same `SqlType`.
 ///
 /// The join spec is also the *fetch strategy* — how `From` is streamed out of
 /// the database is exactly determined by what the join declares: `()` streams

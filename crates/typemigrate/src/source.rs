@@ -11,7 +11,10 @@ pub struct TableRef {
 }
 
 pub const fn table_ref<T: Table>() -> TableRef {
-    TableRef { table: T::NAME, version: T::VERSION_ID }
+    TableRef {
+        table: T::NAME,
+        version: T::VERSION_ID,
+    }
 }
 
 /// A `Migrate::From` source. Implemented for each version struct by
@@ -61,10 +64,16 @@ pub enum Grouped<A, B> {
 }
 
 impl<A: Table, B: Table> Source for Grouped<A, B> {
-    const MIN_GENERATION: u32 =
-        if A::GENERATION < B::GENERATION { A::GENERATION } else { B::GENERATION };
-    const MAX_GENERATION: u32 =
-        if A::GENERATION > B::GENERATION { A::GENERATION } else { B::GENERATION };
+    const MIN_GENERATION: u32 = if A::GENERATION < B::GENERATION {
+        A::GENERATION
+    } else {
+        B::GENERATION
+    };
+    const MAX_GENERATION: u32 = if A::GENERATION > B::GENERATION {
+        A::GENERATION
+    } else {
+        B::GENERATION
+    };
     const TABLES: &'static [TableRef] = &[table_ref::<A>(), table_ref::<B>()];
 
     fn schemas() -> Vec<fn() -> Schema> {
