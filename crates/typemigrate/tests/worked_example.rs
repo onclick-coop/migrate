@@ -9,9 +9,9 @@
 //! ```
 
 use typemigrate::{
-    Column, ColumnDef, Entity, Eq, FromRow, Grouped, Id, IntoRows, JoinSpec, Migrate, MigrateDown,
-    MigrateError, MigrationGraph, Produced, Root, Schema, Source, SqlKind, Table, TableRef, ToRow,
-    migrations, postgres, table_ref,
+    Column, ColumnDef, Entity, Eq, FromRow, Grouped, GroupedFk, Id, IntoRows, JoinSpec, Migrate,
+    MigrateDown, MigrateError, MigrationGraph, Produced, Root, Schema, Source, SqlKind, Table,
+    TableRef, ToRow, migrations, postgres, table_ref,
 };
 
 // Version-independent entities: ids are typed by these, not by version
@@ -107,24 +107,36 @@ impl Table for UserV1 {
                     kind: SqlKind::BigInt,
                     nullable: false,
                     primary_key: true,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
                 ColumnDef {
                     name: "first_name",
                     kind: SqlKind::Text,
                     nullable: false,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
                 ColumnDef {
                     name: "last_name",
                     kind: SqlKind::Text,
                     nullable: false,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
                 ColumnDef {
                     name: "address",
                     kind: SqlKind::Text,
                     nullable: false,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
             ],
         }
@@ -153,18 +165,27 @@ impl Table for UserV2 {
                     kind: SqlKind::BigInt,
                     nullable: false,
                     primary_key: true,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
                 ColumnDef {
                     name: "full_name",
                     kind: SqlKind::Text,
                     nullable: false,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
                 ColumnDef {
                     name: "address",
                     kind: SqlKind::Text,
                     nullable: true,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
             ],
         }
@@ -193,12 +214,18 @@ impl Table for UserV3 {
                     kind: SqlKind::BigInt,
                     nullable: false,
                     primary_key: true,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
                 ColumnDef {
                     name: "full_name",
                     kind: SqlKind::Text,
                     nullable: false,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
             ],
         }
@@ -227,18 +254,28 @@ impl Table for Address {
                     kind: SqlKind::BigInt,
                     nullable: false,
                     primary_key: true,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
                 ColumnDef {
                     name: "user_id",
                     kind: SqlKind::BigInt,
                     nullable: false,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    // FK into users(id): what #[references(UserV3)] emits.
+                    references: Some(("users", "id")),
                 },
                 ColumnDef {
                     name: "line",
                     kind: SqlKind::Text,
                     nullable: false,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
             ],
         }
@@ -278,18 +315,27 @@ impl Table for UserV4 {
                     kind: SqlKind::BigInt,
                     nullable: false,
                     primary_key: true,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
                 ColumnDef {
                     name: "full_name",
                     kind: SqlKind::Text,
                     nullable: false,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
                 ColumnDef {
                     name: "address_count",
                     kind: SqlKind::BigInt,
                     nullable: false,
                     primary_key: false,
+                    default: None,
+                    unique: false,
+                    references: None,
                 },
             ],
         }
@@ -326,6 +372,17 @@ mod address {
         type Table = Address;
         type SqlType = Id<Users>;
         const NAME: &'static str = "user_id";
+    }
+    // What #[references(UserV3)] emits: the FK evidence GroupedFk consumes.
+    impl typemigrate::References<UserV3> for user_id {}
+}
+
+// GroupedFk's driver bound is Keyed<Key = L> (the FK references THE key),
+// so the hand impls include what the derive would emit for #[key].
+impl typemigrate::Keyed for UserV3 {
+    type Key = user_v3::id;
+    fn key(&self) -> &Id<Users> {
+        &self.id
     }
 }
 
@@ -410,20 +467,18 @@ impl MigrateDown for UserV2 {
     }
 }
 
-/// Fan-in via the total group join, forward direction. Orphan addresses are
-/// *dropped* here — an explicit, greppable line of loss, the developer's
-/// stated choice.
+/// Fan-in via the FK-backed join: `user_id` carries `References<UserV3>`
+/// evidence (the FOREIGN KEY the database enforces), so orphans are
+/// statically impossible — no match, no orphan arm to write. Compare the
+/// down migration below, which uses plain `Grouped` and must decide.
 impl Migrate for UserV4 {
-    type From = Grouped<UserV3, Address>;
+    type From = GroupedFk<UserV3, Address>;
     type On = Eq<user_v3::id, address::user_id>;
-    fn migrate(group: Grouped<UserV3, Address>) -> impl IntoRows<Self> {
-        match group {
-            Grouped::Matched(user, addresses) => Some(UserV4 {
-                id: user.id,
-                full_name: user.full_name,
-                address_count: addresses.len() as i64,
-            }),
-            Grouped::Orphans(_) => None, // rogue addresses: drop, explicitly
+    fn migrate(GroupedFk(user, addresses): GroupedFk<UserV3, Address>) -> impl IntoRows<Self> {
+        UserV4 {
+            id: user.id,
+            full_name: user.full_name,
+            address_count: addresses.len() as i64,
         }
     }
 }
@@ -712,13 +767,15 @@ fn end_to_end_against_postgres() {
     // ------------------------------------------------------------------
     // Phase 2: the fan-in — exercises the Grouped merge-join forward.
     // An orphan address (no matching user) and one group bigger than a
-    // fetch chunk (2500 rows) stress the orphan arm and chunk-spanning.
-    client
-        .execute(
-            "INSERT INTO addresses (id, user_id, line) VALUES (99, 404, 'nowhere')",
-            &[],
-        )
-        .unwrap();
+    // fetch chunk (2500 rows) stresses chunk-spanning. The FOREIGN KEY makes
+    // orphan addresses impossible AT THE DATABASE — the insert that used to
+    // exercise the orphan arm now cannot happen, which is why GroupedFk
+    // needs no orphan arm at all.
+    let orphan = client.execute(
+        "INSERT INTO addresses (id, user_id, line) VALUES (99, 404, 'nowhere')",
+        &[],
+    );
+    assert!(orphan.is_err(), "FK constraint rejects orphan rows");
     client
         .execute(
             "INSERT INTO addresses (id, user_id, line) \
@@ -752,7 +809,7 @@ fn end_to_end_against_postgres() {
             (2, "Grace Hopper".to_string(), 2501),
             (3, "Alan Turing".to_string(), 0),
         ],
-        "counts joined per user; orphan user 404 dropped by the Orphans arm"
+        "counts joined per user"
     );
 
     // addresses was folded in and dropped by the same swap txn.

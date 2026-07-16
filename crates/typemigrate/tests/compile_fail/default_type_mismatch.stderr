@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: #[default(..)] value type does not match the column's SQL type
+ --> tests/compile_fail/default_type_mismatch.rs:7:10
+  |
+7 | #[derive(Table)]
+  |          ^^^^^ evaluation of `thing::_` failed here

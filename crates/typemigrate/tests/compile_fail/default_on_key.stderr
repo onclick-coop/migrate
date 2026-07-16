@@ -1,0 +1,5 @@
+error: #[default] on a #[key] field needs identity/sequence support (the swap must resync sequences) — not yet implemented
+  --> tests/compile_fail/default_on_key.rs:13:5
+   |
+13 |     id: i64,
+   |     ^^

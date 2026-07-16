@@ -1,0 +1,38 @@
+error[E0277]: the trait bound `parent_id: References<Parent>` is not satisfied
+  --> tests/compile_fail/groupedfk_without_references.rs:34:15
+   |
+34 |     type On = Eq<parent::id, child::parent_id>;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `References<Parent>` is not implemented for `parent_id`
+  --> tests/compile_fail/groupedfk_without_references.rs:15:10
+   |
+15 | #[derive(Table)]
+   |          ^^^^^
+help: the following other types implement trait `JoinSpec<From>`
+  --> src/column.rs
+   |
+   | / impl<A, B, L, R> JoinSpec<Grouped<A, B>> for Eq<L, R>
+   | | where
+   | |     A: Table + FromRow,
+   | |     B: Table + FromRow,
+   | |     L: Column<Table = A> + Unique,
+   | |     R: Column<Table = B, SqlType = L::SqlType>,
+   | |     L::SqlType: Ord + Clone + for<'a> postgres::types::FromSql<'a>,
+   | |___________________________________________________________________^ `typemigrate::Eq<L, R>` implements `JoinSpec<Grouped<A, B>>`
+...
+   | / impl<A, B, L, R> JoinSpec<GroupedFk<A, B>> for Eq<L, R>
+   | | where
+   | |     A: Table + FromRow + crate::table::Keyed<Key = L>,
+   | |     B: Table + FromRow,
+   | |     L: Column<Table = A>,
+   | |     R: Column<Table = B, SqlType = L::SqlType> + References<A>,
+   | |     L::SqlType: Ord + Clone + for<'a> postgres::types::FromSql<'a>,
+   | |___________________________________________________________________^ `typemigrate::Eq<L, R>` implements `JoinSpec<GroupedFk<A, B>>`
+   = note: required for `typemigrate::Eq<parent::id, parent_id>` to implement `JoinSpec<GroupedFk<Parent, Child>>`
+note: required by a bound in `typemigrate::Migrate::On`
+  --> src/migrate.rs
+   |
+   |     type On: JoinSpec<Self::From>;
+   |              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Migrate::On`
+   = note: this error originates in the derive macro `Table` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -690,6 +690,17 @@ impl<'a> Runner<'a> {
             }
         }
 
+        // FKs pin the tables being replaced or dropped: detach first.
+        let mut detached = Vec::new();
+        for target in &step.targets {
+            if !step.creates.contains(&target.table) {
+                detached.extend(detach_incoming_fks(&mut txn, target.table)?);
+            }
+        }
+        for dropped in &step.drops {
+            detached.extend(detach_incoming_fks(&mut txn, dropped)?);
+        }
+
         // Atomic swap (transactional DDL): reads are done, replace tables.
         for target in &step.targets {
             if !step.creates.contains(&target.table) {
@@ -707,6 +718,8 @@ impl<'a> Runner<'a> {
         for dropped in &step.drops {
             txn.execute(&format!("DROP TABLE \"{dropped}\""), &[])?;
         }
+        let renamed: Vec<&str> = step.targets.iter().map(|t| t.table).collect();
+        reattach_fks(&mut txn, detached, &renamed, &step.drops)?;
 
         // Ledger: append the log row and materialize the new frontier in the
         // same transaction, so neither can drift from the data.
@@ -770,11 +783,22 @@ impl<'a> Runner<'a> {
             }
         }
 
+        // FKs pin the tables being replaced or dropped: detach first.
+        let target_tables: HashSet<&str> = step.targets.iter().map(|t| t.table).collect();
+        let mut detached = Vec::new();
+        for source in &step.sources {
+            if target_tables.contains(source.table) {
+                detached.extend(detach_incoming_fks(&mut txn, source.table)?);
+            }
+        }
+        for created in &step.creates {
+            detached.extend(detach_incoming_fks(&mut txn, created)?);
+        }
+
         // Swap back: restore every source table. A source that the forward
         // step rewrote (same NAME among targets) currently exists and is
         // dropped first; a source the forward step dropped does not, so the
         // shadow renames straight into place.
-        let target_tables: HashSet<&str> = step.targets.iter().map(|t| t.table).collect();
         for source in &step.sources {
             if target_tables.contains(source.table) {
                 txn.execute(&format!("DROP TABLE \"{}\"", source.table), &[])?;
@@ -791,6 +815,8 @@ impl<'a> Runner<'a> {
         for created in &step.creates {
             txn.execute(&format!("DROP TABLE \"{created}\""), &[])?;
         }
+        let renamed: Vec<&str> = step.sources.iter().map(|s| s.table).collect();
+        reattach_fks(&mut txn, detached, &renamed, &step.creates)?;
 
         let edges_json = edges_json(graph, &step.reverse_edges);
         let code_hash = combined_code_hash(graph, &step.reverse_edges);
@@ -839,6 +865,64 @@ fn combined_code_hash(graph: &MigrationGraph, edge_indices: &[usize]) -> String 
         .collect();
     hashes.sort_unstable();
     hashes.join("+")
+}
+
+/// FOREIGN KEY constraints pin the tables they reference: DROP/RENAME in
+/// the swap would fail (or silently cascade). Before the swap, capture and
+/// drop every FK pointing AT `table` (from live tables and this step's
+/// shadows alike — pg_catalog sees both); after the swap, re-add them by
+/// their saved definition, which re-resolves table names to the swapped-in
+/// replacements. Returns (referrer, constraint name, definition).
+fn detach_incoming_fks(
+    txn: &mut postgres::Transaction<'_>,
+    table: &str,
+) -> Result<Vec<(String, String, String)>, MigrateError> {
+    let rows = txn.query(
+        "SELECT conrelid::regclass::text AS referrer, conname::text AS name, \
+                pg_get_constraintdef(oid) AS def \
+         FROM pg_constraint WHERE contype = 'f' AND confrelid = $1::text::regclass",
+        &[&table],
+    )?;
+    let mut detached = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let (referrer, name, def): (String, String, String) =
+            (row.get("referrer"), row.get("name"), row.get("def"));
+        txn.execute(
+            &format!("ALTER TABLE {referrer} DROP CONSTRAINT \"{name}\""),
+            &[],
+        )?;
+        detached.push((referrer, name, def));
+    }
+    Ok(detached)
+}
+
+/// Re-add detached FKs after the swap. Referrers that were shadows get
+/// mapped to their post-rename names; referrers dropped by the step are
+/// skipped (their constraints died with them). A re-add whose referenced
+/// table no longer exists fails loudly — an FK pointing at a dropped table
+/// is a conflict the developer must resolve, not silently discard.
+fn reattach_fks(
+    txn: &mut postgres::Transaction<'_>,
+    detached: Vec<(String, String, String)>,
+    renamed_shadows: &[&str],
+    dropped: &[&str],
+) -> Result<(), MigrateError> {
+    for (referrer, name, def) in detached {
+        let bare = referrer.rsplit('.').next().unwrap_or(&referrer);
+        if dropped.contains(&bare) {
+            continue;
+        }
+        let target = renamed_shadows
+            .iter()
+            .find(|t| shadow_name(t) == bare)
+            .map(|t| format!("\"{t}\""))
+            .unwrap_or_else(|| referrer.clone());
+        txn.execute(
+            &format!("ALTER TABLE {target} ADD CONSTRAINT \"{name}\" {def}"),
+            &[],
+        )?;
+    }
+    Ok(())
 }
 
 fn step_label(sources: &[TableRef]) -> String {

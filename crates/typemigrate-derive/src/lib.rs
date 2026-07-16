@@ -17,7 +17,10 @@ use syn::{Data, DeriveInput, Fields, LitStr, parse_macro_input};
 /// Column markers are emitted into a module named after the struct in
 /// snake_case (e.g. `UserV3` -> `user_v3::id`) for use in join declarations
 /// (`type On = Eq<user_v3::id, address::user_id>`).
-#[proc_macro_derive(Table, attributes(table, version, key, generation, root))]
+#[proc_macro_derive(
+    Table,
+    attributes(table, version, key, generation, root, unique, default, references)
+)]
 pub fn derive_table(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match expand_table(&input) {
@@ -166,21 +169,116 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         let column_name = field_ident.to_string();
         let ty = &field.ty;
         let is_key = field.attrs.iter().any(|a| a.path().is_ident("key"));
+        let is_unique = field.attrs.iter().any(|a| a.path().is_ident("unique"));
+        let mut default_decl: Option<DefaultDecl> = None;
+        let mut references: Option<syn::Type> = None;
+        for attr in &field.attrs {
+            if attr.path().is_ident("default") {
+                default_decl = Some(attr.parse_args()?);
+            } else if attr.path().is_ident("references") {
+                references = Some(attr.parse_args()?);
+            }
+        }
+        if is_key && is_unique {
+            return Err(syn::Error::new_spanned(
+                field_ident,
+                "#[key] + #[unique] is redundant: PRIMARY KEY is already unique",
+            ));
+        }
+        if is_key && default_decl.is_some() {
+            return Err(syn::Error::new_spanned(
+                field_ident,
+                "#[default] on a #[key] field needs identity/sequence support (the swap must \
+                 resync sequences) — not yet implemented",
+            ));
+        }
+        if is_unique && is_option(ty) {
+            return Err(syn::Error::new_spanned(
+                field_ident,
+                "#[unique] on an Option field is unsupported: Postgres UNIQUE permits duplicate \
+                 NULLs, which would hollow the type-level uniqueness evidence (NULLS NOT \
+                 DISTINCT support may lift this later)",
+            ));
+        }
         decoders.push(quote! { #field_ident: row.try_get(#column_name)? });
         value_refs.push(quote! { &self.#field_ident });
 
+        // Rust values, not SQL: rendering (incl. quoting) happens in the
+        // backend; the value's type is const-checked against the column's
+        // SqlKind below, so a mismatched default fails at cargo check.
+        let (default_tokens, default_kind_check) = match &default_decl {
+            None => (quote! { ::core::option::Option::None }, None),
+            Some(decl) => {
+                let (value, allowed) = match decl {
+                    DefaultDecl::Int(lit) => (
+                        quote! { ::typemigrate::ColumnDefault::Value(::typemigrate::SqlValue::Int(#lit)) },
+                        Some(
+                            quote! { ::typemigrate::SqlKind::BigInt | ::typemigrate::SqlKind::Integer },
+                        ),
+                    ),
+                    DefaultDecl::Float(lit) => (
+                        quote! { ::typemigrate::ColumnDefault::Value(::typemigrate::SqlValue::Float(#lit)) },
+                        Some(quote! { ::typemigrate::SqlKind::DoublePrecision }),
+                    ),
+                    DefaultDecl::Text(lit) => (
+                        quote! { ::typemigrate::ColumnDefault::Value(::typemigrate::SqlValue::Text(#lit)) },
+                        Some(quote! { ::typemigrate::SqlKind::Text }),
+                    ),
+                    DefaultDecl::Bool(lit) => (
+                        quote! { ::typemigrate::ColumnDefault::Value(::typemigrate::SqlValue::Bool(#lit)) },
+                        Some(quote! { ::typemigrate::SqlKind::Boolean }),
+                    ),
+                    DefaultDecl::Now => (
+                        quote! { ::typemigrate::ColumnDefault::Now },
+                        Some(quote! { ::typemigrate::SqlKind::TimestampTz }),
+                    ),
+                    DefaultDecl::Raw(lit) => {
+                        (quote! { ::typemigrate::ColumnDefault::Raw(#lit) }, None)
+                    }
+                };
+                let check = allowed.map(|kinds| {
+                    quote! {
+                        const _: () = assert!(
+                            matches!(<#ty as ::typemigrate::AsSqlKind>::KIND, #kinds),
+                            "#[default(..)] value type does not match the column's SQL type"
+                        );
+                    }
+                });
+                (quote! { ::core::option::Option::Some(#value) }, check)
+            }
+        };
+        if let Some(check) = default_kind_check {
+            markers.push(check);
+        }
+        let references_tokens = match &references {
+            Some(parent) => quote! {
+                ::core::option::Option::Some((
+                    <#parent as ::typemigrate::Table>::NAME,
+                    <<#parent as ::typemigrate::Keyed>::Key as ::typemigrate::Column>::NAME,
+                ))
+            },
+            None => quote! { ::core::option::Option::None },
+        };
         column_defs.push(quote! {
             ::typemigrate::ColumnDef {
                 name: #column_name,
                 kind: <#ty as ::typemigrate::AsSqlKind>::KIND,
                 nullable: <#ty as ::typemigrate::AsSqlKind>::NULLABLE,
                 primary_key: #is_key,
+                default: #default_tokens,
+                unique: #is_unique,
+                references: #references_tokens,
             }
         });
-        let unique_marker = is_key.then(|| {
-            // #[key] puts PRIMARY KEY in the DDL, so the column carries
-            // compile-time evidence of uniqueness (driver side of Eq joins).
+        let unique_marker = (is_key || is_unique).then(|| {
+            // #[key]/#[unique] put the constraint in the DDL, so the column
+            // carries compile-time uniqueness evidence (Eq join drivers).
             quote! { impl ::typemigrate::Unique for #field_ident {} }
+        });
+        let references_marker = references.as_ref().map(|parent| {
+            // Same token emits the REFERENCES constraint and the evidence
+            // the GroupedFk join shape consumes.
+            quote! { impl ::typemigrate::References<#parent> for #field_ident {} }
         });
         markers.push(quote! {
             #[allow(non_camel_case_types)]
@@ -192,6 +290,7 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 const NAME: &'static str = #column_name;
             }
             #unique_marker
+            #references_marker
         });
     }
 
@@ -288,6 +387,48 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             #(#markers)*
         }
     })
+}
+
+/// `#[default(0)]`, `#[default("text")]`, `#[default(true)]`,
+/// `#[default(1.5)]`, `#[default(now)]`, or
+/// `#[default(raw = "backend-specific sql")]`.
+enum DefaultDecl {
+    Int(syn::LitInt),
+    Float(syn::LitFloat),
+    Text(syn::LitStr),
+    Bool(syn::LitBool),
+    Now,
+    Raw(syn::LitStr),
+}
+
+impl syn::parse::Parse for DefaultDecl {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        if input.peek(syn::LitInt) {
+            return Ok(Self::Int(input.parse()?));
+        }
+        if input.peek(syn::LitFloat) {
+            return Ok(Self::Float(input.parse()?));
+        }
+        if input.peek(syn::LitStr) {
+            return Ok(Self::Text(input.parse()?));
+        }
+        if input.peek(syn::LitBool) {
+            return Ok(Self::Bool(input.parse()?));
+        }
+        let ident: syn::Ident = input.parse()?;
+        if ident == "now" {
+            return Ok(Self::Now);
+        }
+        if ident == "raw" {
+            input.parse::<syn::Token![=]>()?;
+            return Ok(Self::Raw(input.parse()?));
+        }
+        Err(syn::Error::new_spanned(
+            ident,
+            "expected a literal (#[default(0)], #[default(\"text\")], #[default(true)]), \
+             `now`, or `raw = \"...\"`",
+        ))
+    }
 }
 
 /// `#[generation(3)]` or `#[generation(after = UserV2)]`.

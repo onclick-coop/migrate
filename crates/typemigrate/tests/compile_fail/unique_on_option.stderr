@@ -1,0 +1,5 @@
+error: #[unique] on an Option field is unsupported: Postgres UNIQUE permits duplicate NULLs, which would hollow the type-level uniqueness evidence (NULLS NOT DISTINCT support may lift this later)
+  --> tests/compile_fail/unique_on_option.rs:13:5
+   |
+13 |     code: Option<String>,
+   |     ^^^^

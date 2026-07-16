@@ -63,6 +63,36 @@ pub enum Grouped<A, B> {
     Orphans(Vec<B>),
 }
 
+/// The FK-backed group join: like [`Grouped`], but orphans are *statically
+/// impossible* — the child column carries [`References`] evidence, emitted
+/// by `#[references(Parent)]` alongside the FOREIGN KEY constraint the
+/// database enforces continuously. No match, no orphan arm: the `Unique`
+/// playbook applied to referential integrity. (If the constraint is missing
+/// — schema drift — the merge-join errors at runtime rather than delivering
+/// an impossible group.)
+///
+/// [`References`]: crate::column::References
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupedFk<A, B>(pub A, pub Vec<B>);
+
+impl<A: Table, B: Table> Source for GroupedFk<A, B> {
+    const MIN_GENERATION: u32 = if A::GENERATION < B::GENERATION {
+        A::GENERATION
+    } else {
+        B::GENERATION
+    };
+    const MAX_GENERATION: u32 = if A::GENERATION > B::GENERATION {
+        A::GENERATION
+    } else {
+        B::GENERATION
+    };
+    const TABLES: &'static [TableRef] = &[table_ref::<A>(), table_ref::<B>()];
+
+    fn schemas() -> Vec<fn() -> Schema> {
+        vec![A::schema, B::schema]
+    }
+}
+
 impl<A: Table, B: Table> Source for Grouped<A, B> {
     const MIN_GENERATION: u32 = if A::GENERATION < B::GENERATION {
         A::GENERATION

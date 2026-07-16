@@ -8,7 +8,7 @@ use crate::fetch::{
     GroupedStream, SingleStream, next_grouped, next_single, open_grouped, open_single,
 };
 use crate::row::FromRow;
-use crate::source::Grouped;
+use crate::source::{Grouped, GroupedFk};
 use crate::table::Table;
 
 /// Zero-sized marker for one column of one version struct, emitted by
@@ -25,15 +25,22 @@ pub trait Column {
 }
 
 /// Compile-time evidence that a column's values are unique, emitted by
-/// `#[derive(Table)]` for `#[key]` fields (the same attribute that puts
-/// `PRIMARY KEY` in the DDL — the type-level promise and the database
-/// constraint share one source, so they can't drift apart in code; only a
-/// hand-created table missing its constraint can break it, which the
-/// runtime duplicate-driver check still catches as a backstop).
-// TODO(post-v1): `#[unique]` fields could also emit this + a UNIQUE
-// constraint, but Postgres UNIQUE permits duplicate NULLs by default —
-// needs the non-null / NULLS NOT DISTINCT design first.
+/// `#[derive(Table)]` for `#[key]` and `#[unique]` fields (the same tokens
+/// that put PRIMARY KEY / UNIQUE in the DDL — the type-level promise and
+/// the database constraint share one source, so they can't drift apart in
+/// code; only a hand-created table missing its constraint can break it,
+/// which the runtime duplicate-driver check still catches as a backstop).
+/// `#[unique]` requires a non-Option field: Postgres UNIQUE permits
+/// duplicate NULLs, which would hollow the evidence.
 pub trait Unique: Column {}
+
+/// Compile-time evidence that a column is a FOREIGN KEY into `Parent`'s
+/// key, emitted by `#[references(Parent)]` — the same token that puts the
+/// `REFERENCES` constraint in the DDL, so the type-level promise and the
+/// database's continuous enforcement share one source. Consumed by the
+/// [`GroupedFk`] join shape, where it makes the orphan arm statically
+/// unnecessary.
+pub trait References<Parent: crate::table::Keyed>: Column {}
 
 /// Equijoin between a driver column `L` and a child column `R`. The driver
 /// side must be [`Unique`]: duplicate driver keys make group semantics
@@ -110,6 +117,52 @@ where
         cx: &mut StepContext<'_, '_>,
     ) -> Result<Vec<Grouped<A, B>>, MigrateError> {
         next_grouped(stream, cx, L::NAME, R::NAME)
+    }
+    fn close(stream: Self::Stream, cx: &mut StepContext<'_, '_>) -> Result<(), MigrateError> {
+        stream.close(cx)
+    }
+}
+
+/// The FK-backed join: the driver must be the parent's KEY (not just any
+/// unique column — the FOREIGN KEY references the key, so
+/// orphan-impossibility only holds against it), and the child column must
+/// carry [`References`] evidence. Orphans encountered anyway (constraint
+/// missing: schema drift) are a runtime error, never a delivered group.
+impl<A, B, L, R> JoinSpec<GroupedFk<A, B>> for Eq<L, R>
+where
+    A: Table + FromRow + crate::table::Keyed<Key = L>,
+    B: Table + FromRow,
+    L: Column<Table = A>,
+    R: Column<Table = B, SqlType = L::SqlType> + References<A>,
+    L::SqlType: Ord + Clone + for<'a> postgres::types::FromSql<'a>,
+{
+    type Stream = GroupedStream<L::SqlType, A, B>;
+    fn columns() -> Option<(&'static str, &'static str)> {
+        Some((L::NAME, R::NAME))
+    }
+    fn open(cx: &mut StepContext<'_, '_>, tag: &str) -> Result<Self::Stream, MigrateError> {
+        open_grouped::<L::SqlType, A, B>(cx, tag, L::NAME, R::NAME)
+    }
+    fn next_chunk(
+        stream: &mut Self::Stream,
+        cx: &mut StepContext<'_, '_>,
+    ) -> Result<Vec<GroupedFk<A, B>>, MigrateError> {
+        let groups = next_grouped(stream, cx, L::NAME, R::NAME)?;
+        let mut out = Vec::with_capacity(groups.len());
+        for group in groups {
+            match group {
+                Grouped::Matched(parent, children) => out.push(GroupedFk(parent, children)),
+                Grouped::Orphans(_) => {
+                    return Err(MigrateError::new(format!(
+                        "orphan child rows in \"{}\" despite a declared FOREIGN KEY into \
+                         \"{}\" — the constraint is missing or disabled (schema drift?)",
+                        B::NAME,
+                        A::NAME
+                    )));
+                }
+            }
+        }
+        Ok(out)
     }
     fn close(stream: Self::Stream, cx: &mut StepContext<'_, '_>) -> Result<(), MigrateError> {
         stream.close(cx)

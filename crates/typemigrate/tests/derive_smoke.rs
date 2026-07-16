@@ -149,6 +149,47 @@ fn root_tables_are_generation_one_automatically() {
     );
 }
 
+// The three per-column attributes: one token each emits DDL + evidence.
+#[allow(dead_code)]
+#[derive(Table)]
+#[generation(1)]
+#[table = "cities"]
+struct City {
+    #[key]
+    id: i64,
+    #[unique]
+    slug: String,
+    #[default("temperate")]
+    climate: String,
+    #[references(Country)]
+    country_id: Id<Countries>,
+}
+
+#[test]
+fn per_column_attributes_emit_ddl_and_evidence() {
+    let schema = City::schema();
+    assert!(schema.columns[1].unique);
+    assert_eq!(
+        schema.columns[2].default,
+        Some(typemigrate::ColumnDefault::Value(
+            typemigrate::SqlValue::Text("temperate")
+        ))
+    );
+    assert_eq!(schema.columns[3].references, Some(("countries", "id")));
+
+    let ddl = schema.create_sql(None);
+    assert!(ddl.contains("\"slug\" TEXT NOT NULL UNIQUE"), "{ddl}");
+    assert!(ddl.contains("DEFAULT 'temperate'"), "{ddl}");
+    assert!(ddl.contains("REFERENCES \"countries\"(\"id\")"), "{ddl}");
+
+    // #[unique] emits the same join-driver evidence #[key] does...
+    fn assert_unique<C: typemigrate::Unique>() {}
+    assert_unique::<city::slug>();
+    // ...and #[references] emits the GroupedFk evidence.
+    fn assert_refs<C: typemigrate::References<Country>>() {}
+    assert_refs::<city::country_id>();
+}
+
 #[test]
 fn typed_id_keeps_its_wire_representation() {
     // Id<Countries> is a distinct type, but the DDL sees the raw kind.

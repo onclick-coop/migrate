@@ -55,7 +55,7 @@ pub use inventory;
 /// Re-exported for derive-generated code and user row codecs.
 pub use postgres;
 
-pub use column::{Column, Eq, JoinSpec, Unique};
+pub use column::{Column, Eq, JoinSpec, References, Unique};
 pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, StepContext, shadow_name};
 pub use entity::{Entity, Id};
 pub use error::MigrateError;
@@ -65,9 +65,10 @@ pub use migrate::{Migrate, MigrateDown};
 pub use row::{FromRow, ToRow};
 pub use rows::IntoRows;
 pub use runner::{DownPlan, DownTo, PlannedDown, PlannedUp, Runner, SyncPlan, SyncReport, Target};
-pub use source::{Grouped, Source, TableRef, table_ref};
+pub use source::{Grouped, GroupedFk, Source, TableRef, table_ref};
 pub use table::{
-    AsSqlKind, ColumnDef, Generation, Json, Keyed, Origin, Produced, Root, Schema, SqlKind, Table,
+    AsSqlKind, ColumnDef, ColumnDefault, Generation, Json, Keyed, Origin, Produced, Root, Schema,
+    SqlKind, SqlValue, Table,
 };
 
 #[cfg(feature = "derive")]
