@@ -33,6 +33,7 @@
 //! tour, and PLAN.md for the complete design record (every decision,
 //! rejected alternative, and open question).
 
+pub mod backend;
 pub mod column;
 pub mod const_validate;
 pub mod edge;
@@ -55,6 +56,8 @@ pub use inventory;
 /// Re-exported for derive-generated code and user row codecs.
 pub use postgres;
 
+pub use backend::Backend;
+pub use backend::pg::Postgres;
 pub use column::{Column, Eq, JoinSpec, References, Unique};
 pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, StepContext, shadow_name};
 pub use entity::{Entity, Id};
@@ -62,7 +65,7 @@ pub use error::MigrateError;
 pub use frontier::Frontier;
 pub use graph::{GraphError, MigrationGraph, Step, StepId};
 pub use migrate::{Migrate, MigrateDown};
-pub use row::{FromRow, ToRow};
+pub use row::{FromColumn, FromRow, ToColumn, ToRow};
 pub use rows::IntoRows;
 pub use runner::{DownPlan, DownTo, PlannedDown, PlannedUp, Runner, SyncPlan, SyncReport, Target};
 pub use source::{Grouped, GroupedFk, Source, TableRef, table_ref};

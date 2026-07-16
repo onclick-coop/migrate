@@ -1,6 +1,7 @@
 //! Type-erased migration edges: the registration currency between trait
 //! impls and the graph builder, and the per-edge execution glue.
 
+use crate::backend::pg::{PgRowWriter, Postgres};
 use crate::column::JoinSpec;
 use crate::error::MigrateError;
 use crate::migrate::{Migrate, MigrateDown};
@@ -58,7 +59,7 @@ pub struct MigrationEdge {
 impl MigrationEdge {
     pub fn forward<M>() -> Self
     where
-        M: Migrate + ToRow,
+        M: Migrate + ToRow<Postgres>,
     {
         // Post-monomorphization generation witness (stable inline-const):
         // fires for EVERY registration path — including manifest-style
@@ -85,7 +86,7 @@ impl MigrationEdge {
 
     pub fn reverse<M>() -> Self
     where
-        M: MigrateDown + ToRow,
+        M: MigrateDown + ToRow<Postgres>,
     {
         // As `forward`: the witness net that covers manifest registration.
         const {
@@ -111,14 +112,14 @@ impl MigrationEdge {
 /// Selects which trait's `migrate` body an erased edge runs. `Migrate` and
 /// `MigrateDown` are distinct traits (that's what makes edge color
 /// type-derived), so the shared streaming loop is generic over this hook.
-trait EdgeBody<M: Table + ToRow> {
+trait EdgeBody<M: Table + ToRow<Postgres>> {
     type From: Source;
     type On: JoinSpec<Self::From>;
     fn transform(unit: Self::From) -> Result<Vec<M>, MigrateError>;
 }
 
 struct ForwardBody;
-impl<M: Migrate + ToRow> EdgeBody<M> for ForwardBody {
+impl<M: Migrate + ToRow<Postgres>> EdgeBody<M> for ForwardBody {
     type From = M::From;
     type On = M::On;
     fn transform(unit: M::From) -> Result<Vec<M>, MigrateError> {
@@ -127,7 +128,7 @@ impl<M: Migrate + ToRow> EdgeBody<M> for ForwardBody {
 }
 
 struct ReverseBody;
-impl<M: MigrateDown + ToRow> EdgeBody<M> for ReverseBody {
+impl<M: MigrateDown + ToRow<Postgres>> EdgeBody<M> for ReverseBody {
     type From = M::From;
     type On = M::On;
     fn transform(unit: M::From) -> Result<Vec<M>, MigrateError> {
@@ -152,7 +153,7 @@ impl<M: MigrateDown + ToRow> EdgeBody<M> for ReverseBody {
 /// since any error rolls back the whole step.
 fn run_edge<M, B>(cx: &mut StepContext<'_, '_>) -> Result<(), MigrateError>
 where
-    M: Table + ToRow,
+    M: Table + ToRow<Postgres>,
     B: EdgeBody<M>,
 {
     let schema = M::schema();
@@ -180,7 +181,9 @@ where
         let mut writer = postgres::binary_copy::BinaryCopyInWriter::new(sink, &types);
         for unit in chunk {
             for out in B::transform(unit)? {
-                writer.write(&out.values())?;
+                let mut row = PgRowWriter::default();
+                out.bind_row(&mut row)?;
+                writer.write(&row.0)?;
             }
         }
         writer.finish()?;

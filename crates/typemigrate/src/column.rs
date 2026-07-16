@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 
+use crate::backend::pg::Postgres;
 use crate::edge::StepContext;
 use crate::error::MigrateError;
 use crate::fetch::{
@@ -78,7 +79,7 @@ pub trait JoinSpec<From> {
     fn close(stream: Self::Stream, cx: &mut StepContext<'_, '_>) -> Result<(), MigrateError>;
 }
 
-impl<T: Table + FromRow> JoinSpec<T> for () {
+impl<T: Table + FromRow<Postgres>> JoinSpec<T> for () {
     type Stream = SingleStream;
     fn columns() -> Option<(&'static str, &'static str)> {
         None
@@ -99,11 +100,11 @@ impl<T: Table + FromRow> JoinSpec<T> for () {
 
 impl<A, B, L, R> JoinSpec<Grouped<A, B>> for Eq<L, R>
 where
-    A: Table + FromRow,
-    B: Table + FromRow,
+    A: Table + FromRow<Postgres>,
+    B: Table + FromRow<Postgres>,
     L: Column<Table = A> + Unique,
     R: Column<Table = B, SqlType = L::SqlType>,
-    L::SqlType: Ord + Clone + for<'a> postgres::types::FromSql<'a>,
+    L::SqlType: Ord + Clone + crate::row::FromColumn<Postgres>,
 {
     type Stream = GroupedStream<L::SqlType, A, B>;
     fn columns() -> Option<(&'static str, &'static str)> {
@@ -130,11 +131,11 @@ where
 /// missing: schema drift) are a runtime error, never a delivered group.
 impl<A, B, L, R> JoinSpec<GroupedFk<A, B>> for Eq<L, R>
 where
-    A: Table + FromRow + crate::table::Keyed<Key = L>,
-    B: Table + FromRow,
+    A: Table + FromRow<Postgres> + crate::table::Keyed<Key = L>,
+    B: Table + FromRow<Postgres>,
     L: Column<Table = A>,
     R: Column<Table = B, SqlType = L::SqlType> + References<A>,
-    L::SqlType: Ord + Clone + for<'a> postgres::types::FromSql<'a>,
+    L::SqlType: Ord + Clone + crate::row::FromColumn<Postgres>,
 {
     type Stream = GroupedStream<L::SqlType, A, B>;
     fn columns() -> Option<(&'static str, &'static str)> {

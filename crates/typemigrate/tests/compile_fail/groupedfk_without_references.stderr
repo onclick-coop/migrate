@@ -14,21 +14,21 @@ help: the following other types implement trait `JoinSpec<From>`
    |
    | / impl<A, B, L, R> JoinSpec<Grouped<A, B>> for Eq<L, R>
    | | where
-   | |     A: Table + FromRow,
-   | |     B: Table + FromRow,
+   | |     A: Table + FromRow<Postgres>,
+   | |     B: Table + FromRow<Postgres>,
    | |     L: Column<Table = A> + Unique,
    | |     R: Column<Table = B, SqlType = L::SqlType>,
-   | |     L::SqlType: Ord + Clone + for<'a> postgres::types::FromSql<'a>,
-   | |___________________________________________________________________^ `typemigrate::Eq<L, R>` implements `JoinSpec<Grouped<A, B>>`
+   | |     L::SqlType: Ord + Clone + crate::row::FromColumn<Postgres>,
+   | |_______________________________________________________________^ `typemigrate::Eq<L, R>` implements `JoinSpec<Grouped<A, B>>`
 ...
    | / impl<A, B, L, R> JoinSpec<GroupedFk<A, B>> for Eq<L, R>
    | | where
-   | |     A: Table + FromRow + crate::table::Keyed<Key = L>,
-   | |     B: Table + FromRow,
+   | |     A: Table + FromRow<Postgres> + crate::table::Keyed<Key = L>,
+   | |     B: Table + FromRow<Postgres>,
    | |     L: Column<Table = A>,
    | |     R: Column<Table = B, SqlType = L::SqlType> + References<A>,
-   | |     L::SqlType: Ord + Clone + for<'a> postgres::types::FromSql<'a>,
-   | |___________________________________________________________________^ `typemigrate::Eq<L, R>` implements `JoinSpec<GroupedFk<A, B>>`
+   | |     L::SqlType: Ord + Clone + crate::row::FromColumn<Postgres>,
+   | |_______________________________________________________________^ `typemigrate::Eq<L, R>` implements `JoinSpec<GroupedFk<A, B>>`
    = note: required for `typemigrate::Eq<parent::id, parent_id>` to implement `JoinSpec<GroupedFk<Parent, Child>>`
 note: required by a bound in `typemigrate::Migrate::On`
   --> src/migrate.rs

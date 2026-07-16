@@ -28,37 +28,49 @@ impl Entity for Addresses {
 /// Row codecs — what `#[derive(Table)]` emits, hand-written here. One macro
 /// keeps the structs' impls honest without a proc macro.
 macro_rules! row_codecs {
-    ($ty:ident { $($field:ident),+ $(,)? }) => {
-        impl FromRow for $ty {
-            fn from_row(row: &postgres::Row) -> Result<Self, MigrateError> {
-                Ok(Self { $($field: row.try_get(stringify!($field))?),+ })
+    ($ty:ident { $($field:ident: $fty:ty),+ $(,)? }) => {
+        impl<B: typemigrate::Backend> FromRow<B> for $ty
+        where
+            $($fty: typemigrate::FromColumn<B>,)+
+        {
+            fn from_row(row: &B::Row<'_>) -> Result<Self, MigrateError> {
+                Ok(Self {
+                    $($field: typemigrate::FromColumn::<B>::from_column(
+                        row,
+                        stringify!($field),
+                    )?),+
+                })
             }
         }
-        impl ToRow for $ty {
-            fn values(&self) -> Vec<&(dyn postgres::types::ToSql + Sync)> {
-                vec![$(&self.$field),+]
+        impl<B: typemigrate::Backend> ToRow<B> for $ty
+        where
+            $($fty: typemigrate::ToColumn<B>,)+
+        {
+            fn bind_row<'s>(&'s self, writer: &mut B::RowWriter<'s>) -> Result<(), MigrateError> {
+                $(typemigrate::ToColumn::<B>::to_column(&self.$field, writer)?;)+
+                Ok(())
             }
         }
     };
 }
 
 row_codecs!(UserV1 {
-    id,
-    first_name,
-    last_name,
-    address
+    id: Id<Users>,
+    first_name: String,
+    last_name: String,
+    address: String,
 });
 row_codecs!(UserV2 {
-    id,
-    full_name,
-    address
+    id: Id<Users>,
+    full_name: String,
+    address: Option<String>,
 });
-row_codecs!(UserV3 { id, full_name });
-row_codecs!(Address { id, user_id, line });
+row_codecs!(UserV3 { id: Id<Users>, full_name: String });
+row_codecs!(Address { id: Id<Addresses>, user_id: Id<Users>, line: String });
 row_codecs!(UserV4 {
-    id,
-    full_name,
-    address_count
+    id: Id<Users>,
+    full_name: String,
+    address_count: i64,
 });
 
 // ---------------------------------------------------------------------------

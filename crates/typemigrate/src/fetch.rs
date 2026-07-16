@@ -4,11 +4,10 @@
 
 use std::collections::VecDeque;
 
-use postgres::types::FromSql;
-
+use crate::backend::pg::Postgres;
 use crate::edge::StepContext;
 use crate::error::MigrateError;
-use crate::row::FromRow;
+use crate::row::{FromColumn, FromRow};
 use crate::source::Grouped;
 use crate::table::{SqlKind, Table};
 
@@ -42,7 +41,7 @@ pub fn open_single<T: Table>(
     })
 }
 
-pub fn next_single<T: Table + FromRow>(
+pub fn next_single<T: Table + FromRow<Postgres>>(
     stream: &SingleStream,
     cx: &mut StepContext<'_, '_>,
 ) -> Result<Vec<T>, MigrateError> {
@@ -50,7 +49,7 @@ pub fn next_single<T: Table + FromRow>(
         &format!("FETCH FORWARD {FETCH_CHUNK} FROM \"{}\"", stream.cursor),
         &[],
     )?;
-    rows.iter().map(T::from_row).collect()
+    rows.iter().map(|row| T::from_row(row)).collect()
 }
 
 /// Client-side state of a streaming merge-join over two key-ordered cursors.
@@ -141,9 +140,9 @@ pub fn next_grouped<K, A, B>(
     right_col: &str,
 ) -> Result<Vec<Grouped<A, B>>, MigrateError>
 where
-    K: Ord + Clone + for<'a> FromSql<'a>,
-    A: Table + FromRow,
-    B: Table + FromRow,
+    K: Ord + Clone + FromColumn<Postgres>,
+    A: Table + FromRow<Postgres>,
+    B: Table + FromRow<Postgres>,
 {
     let mut groups = Vec::new();
     while groups.len() < GROUP_CHUNK {
@@ -220,8 +219,8 @@ fn refill<K, T>(
     done: &mut bool,
 ) -> Result<(), MigrateError>
 where
-    K: for<'a> FromSql<'a>,
-    T: FromRow,
+    K: FromColumn<Postgres>,
+    T: FromRow<Postgres>,
 {
     if *done || !buf.is_empty() {
         return Ok(());
@@ -235,7 +234,7 @@ where
         return Ok(());
     }
     for row in &rows {
-        let key: K = row.try_get(key_col)?;
+        let key: K = K::from_column(row, key_col)?;
         buf.push_back((key, T::from_row(row)?));
     }
     Ok(())
@@ -252,8 +251,8 @@ fn take_matching<K, T>(
     key: &K,
 ) -> Result<Vec<T>, MigrateError>
 where
-    K: Ord + for<'a> FromSql<'a>,
-    T: FromRow,
+    K: Ord + FromColumn<Postgres>,
+    T: FromRow<Postgres>,
 {
     let mut out = Vec::new();
     loop {

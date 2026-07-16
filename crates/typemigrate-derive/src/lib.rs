@@ -163,7 +163,8 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let mut column_defs = Vec::new();
     let mut markers = Vec::new();
     let mut decoders = Vec::new();
-    let mut value_refs = Vec::new();
+    let mut binders = Vec::new();
+    let mut field_types = Vec::new();
     for field in fields {
         let field_ident = field.ident.as_ref().expect("named field");
         let column_name = field_ident.to_string();
@@ -200,8 +201,13 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                  DISTINCT support may lift this later)",
             ));
         }
-        decoders.push(quote! { #field_ident: row.try_get(#column_name)? });
-        value_refs.push(quote! { &self.#field_ident });
+        decoders.push(quote! {
+            #field_ident: <#ty as ::typemigrate::FromColumn<TmB>>::from_column(row, #column_name)?
+        });
+        binders.push(quote! {
+            ::typemigrate::ToColumn::<TmB>::to_column(&self.#field_ident, writer)?;
+        });
+        field_types.push(ty.clone());
 
         // Rust values, not SQL: rendering (incl. quoting) happens in the
         // backend; the value's type is const-checked against the column's
@@ -367,15 +373,30 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             }
         }
 
-        impl ::typemigrate::FromRow for #ident {
-            fn from_row(row: &::typemigrate::postgres::Row) -> ::std::result::Result<Self, ::typemigrate::MigrateError> {
+        // ONE generic codec impl per direction; per-field bounds resolve
+        // through whichever backend's FromColumn/ToColumn blanket is in
+        // scope, so backends added later need no derive changes.
+        impl<TmB: ::typemigrate::Backend> ::typemigrate::FromRow<TmB> for #ident
+        where
+            #(#field_types: ::typemigrate::FromColumn<TmB>,)*
+        {
+            fn from_row(
+                row: &<TmB as ::typemigrate::Backend>::Row<'_>,
+            ) -> ::std::result::Result<Self, ::typemigrate::MigrateError> {
                 ::std::result::Result::Ok(Self { #(#decoders),* })
             }
         }
 
-        impl ::typemigrate::ToRow for #ident {
-            fn values(&self) -> ::std::vec::Vec<&(dyn ::typemigrate::postgres::types::ToSql + ::std::marker::Sync)> {
-                ::std::vec![ #(#value_refs),* ]
+        impl<TmB: ::typemigrate::Backend> ::typemigrate::ToRow<TmB> for #ident
+        where
+            #(#field_types: ::typemigrate::ToColumn<TmB>,)*
+        {
+            fn bind_row<'tm>(
+                &'tm self,
+                writer: &mut <TmB as ::typemigrate::Backend>::RowWriter<'tm>,
+            ) -> ::std::result::Result<(), ::typemigrate::MigrateError> {
+                #(#binders)*
+                ::std::result::Result::Ok(())
             }
         }
 
