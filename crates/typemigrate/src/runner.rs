@@ -384,6 +384,21 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
+    /// The runtime leg of the frontier-config tie: the declared frontier
+    /// (the app's gateway aliases) must match the database's live frontier.
+    /// Run it at application startup — it catches deploy skew (e.g. an old
+    /// binary, compiled against an older declaration, pointed at a newer
+    /// database) before any query decodes against the wrong shape.
+    pub fn check_frontier<F: crate::frontier::Frontier>(&mut self) -> Result<(), MigrateError> {
+        let db = self.frontier()?;
+        match crate::frontier::diff_frontier(&F::tables(), &db, "the database frontier") {
+            None => Ok(()),
+            Some(detail) => Err(MigrateError::new(format!(
+                "declared frontier does not match the database: {detail}"
+            ))),
+        }
+    }
+
     /// Current frontier vector: physical table -> version id.
     pub fn frontier(&mut self) -> Result<HashMap<String, String>, MigrateError> {
         let rows = self.client.query(

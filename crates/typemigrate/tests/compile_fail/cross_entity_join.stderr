@@ -1,13 +1,13 @@
 error[E0271]: type mismatch resolving `<venue_id as Column>::SqlType == Id<Countries>`
-  --> tests/compile_fail/cross_entity_join.rs:41:15
+  --> tests/compile_fail/cross_entity_join.rs:44:15
    |
-41 |     type On = Eq<country::id, event::venue_id>;
+44 |     type On = Eq<country::id, event::venue_id>;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<venue_id as Column>::SqlType == Id<Countries>`
    |
 note: expected this to be `typemigrate::Id<Countries>`
-  --> tests/compile_fail/cross_entity_join.rs:28:15
+  --> tests/compile_fail/cross_entity_join.rs:30:15
    |
-28 |     venue_id: Id<Venues>,
+30 |     venue_id: Id<Venues>,
    |               ^^^^^^^^^^
    = note: expected struct `typemigrate::Id<Countries>`
               found struct `typemigrate::Id<Venues>`

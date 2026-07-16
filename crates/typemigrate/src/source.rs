@@ -19,6 +19,13 @@ pub fn table_ref<T: Table>() -> TableRef {
 /// notes in PLAN.md), and for [`Grouped`] joins of two version structs. Each
 /// table it reports becomes one in-edge in the migration graph.
 pub trait Source {
+    /// Smallest [`Table::GENERATION`] among this source's tables. The
+    /// generation witness asserts a reverse migration's target is below it.
+    const MIN_GENERATION: u32;
+    /// Largest [`Table::GENERATION`] among this source's tables. The
+    /// generation witness asserts a forward migration's target is above it.
+    const MAX_GENERATION: u32;
+
     fn tables() -> Vec<TableRef>;
     /// Schema constructor per table, parallel to [`Source::tables`]. Needed
     /// because genesis roots are never edge *targets*, so this is the only
@@ -49,6 +56,11 @@ pub enum Grouped<A, B> {
 }
 
 impl<A: Table, B: Table> Source for Grouped<A, B> {
+    const MIN_GENERATION: u32 =
+        if A::GENERATION < B::GENERATION { A::GENERATION } else { B::GENERATION };
+    const MAX_GENERATION: u32 =
+        if A::GENERATION > B::GENERATION { A::GENERATION } else { B::GENERATION };
+
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<A>(), table_ref::<B>()]
     }

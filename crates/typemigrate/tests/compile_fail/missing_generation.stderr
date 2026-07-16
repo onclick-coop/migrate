@@ -1,0 +1,12 @@
+error[E0277]: `Widget` has no generation
+ --> tests/compile_fail/missing_generation.rs:9:8
+  |
+9 | struct Widget {
+  |        ^^^^^^ unsatisfied trait bound
+  |
+help: the trait `Generation` is not implemented for `Widget`
+ --> tests/compile_fail/missing_generation.rs:9:1
+  |
+9 | struct Widget {
+  | ^^^^^^^^^^^^^
+  = note: tables produced by a migration get one from `#[migration]` on their `Migrate` impl; roots (and manifest-style tables) declare `#[generation(n)]` or `#[generation(after = Parent)]` on the struct

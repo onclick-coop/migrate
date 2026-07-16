@@ -15,7 +15,10 @@ use crate::table::Table;
 /// all streaming; `migrate` can never observe a whole table.
 ///
 /// [`Grouped`]: crate::source::Grouped
-pub trait Migrate: Table {
+/// The `Origin = Produced` bound makes producing a root a type error: a
+/// `#[root]` table is by definition not born from a migration. (Downs are
+/// exempt — roots are legitimate *down* targets.)
+pub trait Migrate: Table<Origin = crate::table::Produced> {
     /// A single version struct, or `Grouped<A, B>` for a total group join.
     type From: Source;
 

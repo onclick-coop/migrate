@@ -17,7 +17,7 @@ use syn::{Data, DeriveInput, Fields, LitStr, parse_macro_input};
 /// Column markers are emitted into a module named after the struct in
 /// snake_case (e.g. `UserV3` -> `user_v3::id`) for use in join declarations
 /// (`type On = Eq<user_v3::id, address::user_id>`).
-#[proc_macro_derive(Table, attributes(table, version, key))]
+#[proc_macro_derive(Table, attributes(table, version, key, generation, root))]
 pub fn derive_table(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match expand_table(&input) {
@@ -38,8 +38,14 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
     let mut table_name: Option<LitStr> = None;
     let mut version_id: Option<LitStr> = None;
+    let mut generation: Option<GenerationDecl> = None;
+    let mut is_root = false;
     for attr in &input.attrs {
-        if attr.path().is_ident("table") {
+        if attr.path().is_ident("root") {
+            is_root = true;
+        } else if attr.path().is_ident("generation") {
+            generation = Some(attr.parse_args()?);
+        } else if attr.path().is_ident("table") {
             if let syn::Meta::NameValue(nv) = &attr.meta
                 && let syn::Expr::Lit(lit) = &nv.value
                 && let syn::Lit::Str(s) = &lit.lit
@@ -63,6 +69,43 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         .ok_or_else(|| syn::Error::new_spanned(ident, "missing #[table = \"...\"] attribute"))?;
     let version_id = version_id.map(|s| s.value()).unwrap_or_else(|| ident.to_string());
 
+    // The generation witness label. Roots (`#[root]`) are generation 1
+    // automatically; produced tables get theirs from `#[migration]` on the
+    // producing Migrate impl (max of From + 1); the `#[generation(..)]`
+    // forms cover manifest-style registration. Nothing here means the
+    // derive emits only the projection and someone else must implement
+    // `Generation` (a missing impl fails with a guiding diagnostic).
+    if is_root && generation.is_some() {
+        return Err(syn::Error::new_spanned(
+            ident,
+            "#[root] and #[generation(..)] are mutually exclusive: roots are generation 1 \
+             automatically",
+        ));
+    }
+    let origin = if is_root {
+        quote! { ::typemigrate::Root }
+    } else {
+        quote! { ::typemigrate::Produced }
+    };
+    let generation_impl = match (&generation, is_root) {
+        (_, true) => Some(quote! {
+            impl ::typemigrate::Generation for #ident {
+                const VALUE: u32 = 1;
+            }
+        }),
+        (Some(GenerationDecl::Literal(lit)), _) => Some(quote! {
+            impl ::typemigrate::Generation for #ident {
+                const VALUE: u32 = #lit;
+            }
+        }),
+        (Some(GenerationDecl::After(parent)), _) => Some(quote! {
+            impl ::typemigrate::Generation for #ident {
+                const VALUE: u32 = <#parent as ::typemigrate::Table>::GENERATION + 1;
+            }
+        }),
+        (None, false) => None,
+    };
+
     let fields = match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(named) => &named.named,
@@ -77,15 +120,34 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     };
 
     // Markers implement the public `Column` trait with `type Table = <the
-    // struct>`, so their visibility must not exceed the struct's or the impl
-    // leaks a private type (E0446). The marker module mirrors the struct's
-    // visibility; the markers inside sit one module deeper, so a private
-    // struct's markers become `pub(super)` (the same visibility region).
-    // `pub(super)`/`pub(in ...)` structs would need path rewriting — not
-    // supported yet.
+    // struct>`, so their visibility must match the struct's region — smaller
+    // leaks nothing but breaks `Keyed` (its `type Key` names the marker,
+    // E0446); larger leaks the struct. Markers sit one module deeper than
+    // the struct, so relative visibilities must be rewritten one level up;
+    // absolute ones pass through.
     let marker_vis: proc_macro2::TokenStream = match &input.vis {
         syn::Visibility::Inherited => quote!(pub(super)),
-        other => quote!(#other),
+        syn::Visibility::Public(_) => quote!(pub),
+        syn::Visibility::Restricted(restricted) => {
+            let path = &restricted.path;
+            if path.is_ident("crate") {
+                quote!(pub(crate))
+            } else if path.is_ident("super") {
+                quote!(pub(in super::super))
+            } else if path.is_ident("self") {
+                quote!(pub(super))
+            } else if path.segments.first().is_some_and(|s| s.ident == "crate") {
+                // absolute path: valid at any module depth
+                let vis = &input.vis;
+                quote!(#vis)
+            } else {
+                return Err(syn::Error::new_spanned(
+                    &input.vis,
+                    "#[derive(Table)] supports pub, pub(crate), pub(super), pub(self), \
+                     private, or absolute pub(in crate::...) visibilities",
+                ));
+            }
+        }
     };
 
     let mut column_defs = Vec::new();
@@ -172,9 +234,13 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     });
 
     Ok(quote! {
+        #generation_impl
+
         impl ::typemigrate::Table for #ident {
+            type Origin = #origin;
             const NAME: &'static str = #table_name;
             const VERSION_ID: &'static str = #version_id;
+            const GENERATION: u32 = <#ident as ::typemigrate::Generation>::VALUE;
             fn schema() -> ::typemigrate::Schema {
                 ::typemigrate::Schema {
                     table: #table_name,
@@ -184,6 +250,8 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
 
         impl ::typemigrate::Source for #ident {
+            const MIN_GENERATION: u32 = <#ident as ::typemigrate::Table>::GENERATION;
+            const MAX_GENERATION: u32 = <#ident as ::typemigrate::Table>::GENERATION;
             fn tables() -> ::std::vec::Vec<::typemigrate::TableRef> {
                 ::std::vec![::typemigrate::table_ref::<#ident>()]
             }
@@ -212,6 +280,29 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             #(#markers)*
         }
     })
+}
+
+/// `#[generation(3)]` or `#[generation(after = UserV2)]`.
+enum GenerationDecl {
+    Literal(syn::LitInt),
+    After(Box<syn::Type>),
+}
+
+impl syn::parse::Parse for GenerationDecl {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        if input.peek(syn::LitInt) {
+            return Ok(Self::Literal(input.parse()?));
+        }
+        let ident: syn::Ident = input.parse()?;
+        if ident != "after" {
+            return Err(syn::Error::new_spanned(
+                ident,
+                "expected #[generation(n)] or #[generation(after = Type)]",
+            ));
+        }
+        input.parse::<syn::Token![=]>()?;
+        Ok(Self::After(Box::new(input.parse()?)))
+    }
 }
 
 fn is_option(ty: &syn::Type) -> bool {
@@ -280,17 +371,6 @@ fn expand_migration(
              block, not an inherent impl",
         ));
     };
-    let trait_ident = &trait_path.segments.last().expect("non-empty trait path").ident;
-    let constructor = match trait_ident.to_string().as_str() {
-        "Migrate" => quote!(forward),
-        "MigrateDown" => quote!(reverse),
-        other => {
-            return Err(syn::Error::new_spanned(
-                trait_path,
-                format!("#[migration] expects an impl of Migrate or MigrateDown, found `{other}`"),
-            ));
-        }
-    };
     if !item.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &item.generics,
@@ -298,7 +378,56 @@ fn expand_migration(
         ));
     }
     let self_ty = &item.self_ty;
+    let trait_ident = &trait_path.segments.last().expect("non-empty trait path").ident;
+    let (constructor, witness) = match trait_ident.to_string().as_str() {
+        // The generation witness: strict monotonicity along every edge,
+        // asserted per impl at compile time — version-level cycles become
+        // unrepresentable in the build, with no global view needed. The
+        // numbers are a checked witness, not a trusted claim: no assignment
+        // can make a cycle compile.
+        "Migrate" => (
+            quote!(forward),
+            quote! {
+                // Writing the migration IS declaring the generation:
+                // max(From generations) + 1. (A root attribute plus this is
+                // a coherence error — over-specification; a derivation cycle
+                // is a cyclic constant, rejected by rustc.)
+                impl ::typemigrate::Generation for #self_ty {
+                    const VALUE: u32 = <<#self_ty as ::typemigrate::Migrate>::From
+                        as ::typemigrate::Source>::MAX_GENERATION + 1;
+                }
+                // Vacuous for the derived value above, but it cross-checks
+                // explicitly declared generations that have gone stale.
+                const _: () = assert!(
+                    <#self_ty as ::typemigrate::Table>::GENERATION
+                        > <<#self_ty as ::typemigrate::Migrate>::From
+                            as ::typemigrate::Source>::MAX_GENERATION,
+                    "generation witness violated: a forward migration's target GENERATION must \
+                     be greater than every source's"
+                );
+            },
+        ),
+        "MigrateDown" => (
+            quote!(reverse),
+            quote! {
+                const _: () = assert!(
+                    <#self_ty as ::typemigrate::Table>::GENERATION
+                        < <<#self_ty as ::typemigrate::MigrateDown>::From
+                            as ::typemigrate::Source>::MIN_GENERATION,
+                    "generation witness violated: a reverse migration's target GENERATION must \
+                     be less than every source's"
+                );
+            },
+        ),
+        other => {
+            return Err(syn::Error::new_spanned(
+                trait_path,
+                format!("#[migration] expects an impl of Migrate or MigrateDown, found `{other}`"),
+            ));
+        }
+    };
     Ok(quote! {
+        #witness
         ::typemigrate::inventory::submit! {
             ::typemigrate::RegisteredEdge(
                 ::typemigrate::MigrationEdge::#constructor::<#self_ty>

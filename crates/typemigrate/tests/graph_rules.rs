@@ -163,6 +163,20 @@ fn rejects_two_edges_in_one_step_targeting_the_same_table() {
 }
 
 #[test]
+fn rejects_multiple_producers_of_one_version() {
+    // Two steps (different sources) both producing users@UserX: each passes
+    // the per-step duplicate-target rule, and the ambiguity rule counts
+    // UserX once — but whichever step ran second would silently rewrite the
+    // first's output. A version has exactly one birth.
+    let err = MigrationGraph::new(vec![
+        fwd(&[t("users", "UserA")], t("users", "UserX")),
+        fwd(&[t("legacy", "LegacyB")], t("users", "UserX")),
+    ])
+    .unwrap_err();
+    assert!(matches!(err, GraphError::DuplicateProducer { version: "UserX" }), "{err}");
+}
+
+#[test]
 fn rejects_ambiguous_name_claims_across_chain_positions() {
     // Two unordered "lives" of the physical table "users": the V1->V2 chain,
     // and an unrelated chain that also claims "users" as a fresh target.

@@ -1,7 +1,7 @@
 error[E0277]: the trait bound `name: Unique` is not satisfied
-  --> tests/compile_fail/non_unique_join_driver.rs:33:15
+  --> tests/compile_fail/non_unique_join_driver.rs:36:15
    |
-33 |     type On = Eq<country::name, event::country_name>;
+36 |     type On = Eq<country::name, event::country_name>;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `Unique` is not implemented for `name`
@@ -15,10 +15,10 @@ help: the following other types implement trait `Unique`
  7 | #[derive(Table)]
    |          ^^^^^ `country::id`
 ...
-15 | #[derive(Table)]
+16 | #[derive(Table)]
    |          ^^^^^ `event::id`
 ...
-23 | #[derive(Table)]
+25 | #[derive(Table)]
    |          ^^^^^ `summary::id`
    = note: required for `typemigrate::Eq<name, country_name>` to implement `JoinSpec<Grouped<Country, Event>>`
 note: required by a bound in `typemigrate::Migrate::On`

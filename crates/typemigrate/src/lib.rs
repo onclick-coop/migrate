@@ -13,6 +13,7 @@ pub mod edge;
 pub mod entity;
 pub mod error;
 pub mod fetch;
+pub mod frontier;
 pub mod graph;
 pub mod ledger;
 pub mod migrate;
@@ -32,13 +33,16 @@ pub use column::{Column, Eq, JoinSpec, Unique};
 pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, StepContext, shadow_name};
 pub use entity::{Entity, Id};
 pub use error::MigrateError;
+pub use frontier::Frontier;
 pub use graph::{GraphError, MigrationGraph, Step, StepId};
 pub use migrate::{Migrate, MigrateDown};
 pub use row::{FromRow, ToRow};
 pub use rows::IntoRows;
 pub use runner::{DownPlan, DownTo, PlannedDown, Runner};
 pub use source::{Grouped, Source, TableRef, table_ref};
-pub use table::{AsSqlKind, ColumnDef, Json, Keyed, Schema, SqlKind, Table};
+pub use table::{
+    AsSqlKind, ColumnDef, Generation, Json, Keyed, Origin, Produced, Root, Schema, SqlKind, Table,
+};
 
 #[cfg(feature = "derive")]
 pub use typemigrate_derive::{Table, migration};

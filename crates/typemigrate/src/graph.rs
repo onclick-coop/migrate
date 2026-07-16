@@ -55,6 +55,14 @@ pub struct Step {
 pub enum GraphError {
     /// Two edges in one step target the same physical table.
     DuplicateTargetInStep { step: String, table: &'static str },
+    /// Two edges (in any steps) produce the same version. A version has
+    /// exactly one birth — a second producer would silently rewrite the
+    /// first's output. Trait coherence prevents one *type* having two
+    /// producers, but the graph's identity is the VERSION_ID *string*: two
+    /// same-named structs in different modules are two types with one
+    /// identity (fix with `#[version(id = "...")]`), and hand-built edge
+    /// lists bypass coherence entirely.
+    DuplicateProducer { version: &'static str },
     /// A physical `NAME` is claimed at ambiguous chain positions: more than
     /// one version claiming `NAME` is a "chain head" (not produced by a step
     /// that consumes another claimant of `NAME`), so their relative order —
@@ -69,6 +77,8 @@ pub enum GraphError {
     ReverseWithoutForward { from: &'static str, to: &'static str },
     /// Reverse edges cover only part of a forward step's source tables.
     PartialReverseCoverage { step: String, missing: &'static str },
+    /// The declared frontier does not match the graph's derived heads.
+    FrontierMismatch { detail: String },
 }
 
 impl fmt::Display for GraphError {
@@ -76,6 +86,9 @@ impl fmt::Display for GraphError {
         match self {
             Self::DuplicateTargetInStep { step, table } => {
                 write!(f, "step [{step}]: two edges target table `{table}`")
+            }
+            Self::DuplicateProducer { version } => {
+                write!(f, "version `{version}` is produced by more than one edge")
             }
             Self::AmbiguousNameClaim { table } => {
                 write!(f, "table `{table}` is claimed at ambiguous chain positions")
@@ -88,6 +101,9 @@ impl fmt::Display for GraphError {
             }
             Self::PartialReverseCoverage { step, missing } => {
                 write!(f, "step [{step}]: down impls do not reconstruct `{missing}`")
+            }
+            Self::FrontierMismatch { detail } => {
+                write!(f, "declared frontier does not match the graph's heads: {detail}")
             }
         }
     }
@@ -145,6 +161,41 @@ impl MigrationGraph {
     pub fn roots(&self) -> &[TableRef] {
         &self.roots
     }
+
+    /// The graph's derived heads: the frontier vector a full `up` walk ends
+    /// at (replay the steps' frontier effects from the roots). Sorted by
+    /// table name.
+    pub fn heads(&self) -> Vec<TableRef> {
+        let mut frontier: HashMap<&'static str, TableRef> =
+            self.roots.iter().map(|r| (r.table, *r)).collect();
+        for step in &self.steps {
+            for dropped in &step.drops {
+                frontier.remove(dropped);
+            }
+            for target in &step.targets {
+                frontier.insert(target.table, *target);
+            }
+        }
+        let mut heads: Vec<TableRef> = frontier.into_values().collect();
+        heads.sort_by_key(|r| r.table);
+        heads
+    }
+
+    /// The CI leg of the frontier-config tie: the declared frontier (the
+    /// same version structs the app's gateway aliases name) must be exactly
+    /// this graph's derived heads. Catches "migrated but not yet declared" —
+    /// the staleness the gateway alone can't see. Run it in a unit test.
+    pub fn check_frontier<F: crate::frontier::Frontier>(&self) -> Result<(), GraphError> {
+        let heads: HashMap<String, String> = self
+            .heads()
+            .into_iter()
+            .map(|r| (r.table.to_string(), r.version.to_string()))
+            .collect();
+        match crate::frontier::diff_frontier(&F::tables(), &heads, "the graph's heads") {
+            None => Ok(()),
+            Some(detail) => Err(GraphError::FrontierMismatch { detail }),
+        }
+    }
 }
 
 /// Skeleton of a step before ordering/DDL derivation.
@@ -169,6 +220,20 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
     // Each color class must be a DAG over versions.
     check_color_dag(edges, &forward, "forward")?;
     check_color_dag(edges, &reverse, "reverse")?;
+
+    // --- Validation: every version has at most one producing edge, across
+    // ALL steps (the per-step duplicate-target rule can't see two producers
+    // living in different steps, and the ambiguity rule counts claimants,
+    // not producers). Reverse edges are covered separately by the per-step
+    // coverage bookkeeping, since a version is consumed by exactly one step.
+    let mut produced: Vec<&'static str> = Vec::new();
+    for &i in &forward {
+        let version = edges[i].to.version;
+        if produced.contains(&version) {
+            return Err(GraphError::DuplicateProducer { version });
+        }
+        produced.push(version);
+    }
 
     // --- Step grouping: union-find over shared source versions. Edges
     // consuming the same version consume the same snapshot (after the swap

@@ -5,6 +5,7 @@
 use typemigrate::Table;
 
 #[derive(Table)]
+#[generation(1)]
 #[table = "flights"]
 struct Flight {
     #[key]

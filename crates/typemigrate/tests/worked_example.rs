@@ -10,8 +10,8 @@
 
 use typemigrate::{
     Column, ColumnDef, Entity, Eq, FromRow, Grouped, Id, IntoRows, JoinSpec, Migrate,
-    MigrateDown, MigrateError, MigrationGraph, Schema, Source, SqlKind, Table, TableRef, ToRow,
-    migrations, postgres, table_ref,
+    MigrateDown, MigrateError, MigrationGraph, Produced, Root, Schema, Source, SqlKind, Table,
+    TableRef, ToRow, migrations, postgres, table_ref,
 };
 
 // Version-independent entities: ids are typed by these, not by version
@@ -81,6 +81,8 @@ struct Address {
 }
 
 impl Table for UserV1 {
+    type Origin = Root;
+    const GENERATION: u32 = 1;
     const NAME: &'static str = "users";
     const VERSION_ID: &'static str = "UserV1";
     fn schema() -> Schema {
@@ -96,6 +98,8 @@ impl Table for UserV1 {
     }
 }
 impl Source for UserV1 {
+    const MIN_GENERATION: u32 = UserV1::GENERATION;
+    const MAX_GENERATION: u32 = UserV1::GENERATION;
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<UserV1>()]
     }
@@ -105,6 +109,8 @@ impl Source for UserV1 {
 }
 
 impl Table for UserV2 {
+    type Origin = Produced;
+    const GENERATION: u32 = 2;
     const NAME: &'static str = "users";
     const VERSION_ID: &'static str = "UserV2";
     fn schema() -> Schema {
@@ -119,6 +125,8 @@ impl Table for UserV2 {
     }
 }
 impl Source for UserV2 {
+    const MIN_GENERATION: u32 = UserV2::GENERATION;
+    const MAX_GENERATION: u32 = UserV2::GENERATION;
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<UserV2>()]
     }
@@ -128,6 +136,8 @@ impl Source for UserV2 {
 }
 
 impl Table for UserV3 {
+    type Origin = Produced;
+    const GENERATION: u32 = 3;
     const NAME: &'static str = "users";
     const VERSION_ID: &'static str = "UserV3";
     fn schema() -> Schema {
@@ -141,6 +151,8 @@ impl Table for UserV3 {
     }
 }
 impl Source for UserV3 {
+    const MIN_GENERATION: u32 = UserV3::GENERATION;
+    const MAX_GENERATION: u32 = UserV3::GENERATION;
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<UserV3>()]
     }
@@ -150,6 +162,8 @@ impl Source for UserV3 {
 }
 
 impl Table for Address {
+    type Origin = Produced;
+    const GENERATION: u32 = 3;
     const NAME: &'static str = "addresses";
     const VERSION_ID: &'static str = "Address";
     fn schema() -> Schema {
@@ -164,6 +178,8 @@ impl Table for Address {
     }
 }
 impl Source for Address {
+    const MIN_GENERATION: u32 = Address::GENERATION;
+    const MAX_GENERATION: u32 = Address::GENERATION;
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<Address>()]
     }
@@ -184,6 +200,8 @@ struct UserV4 {
 }
 
 impl Table for UserV4 {
+    type Origin = Produced;
+    const GENERATION: u32 = 4;
     const NAME: &'static str = "users";
     const VERSION_ID: &'static str = "UserV4";
     fn schema() -> Schema {
@@ -198,6 +216,8 @@ impl Table for UserV4 {
     }
 }
 impl Source for UserV4 {
+    const MIN_GENERATION: u32 = UserV4::GENERATION;
+    const MAX_GENERATION: u32 = UserV4::GENERATION;
     fn tables() -> Vec<TableRef> {
         vec![table_ref::<UserV4>()]
     }
@@ -720,6 +740,36 @@ fn down_and_reapply_against_postgres() {
     // More steps than history holds: refused.
     let err = runner.plan_down(&graph, DownTo::Steps(5)).unwrap_err();
     assert!(err.message().contains("only 2"), "{err}");
+}
+
+#[test]
+fn declared_frontier_checks_against_graph_heads() {
+    let graph = MigrationGraph::new(migrations! {
+        up: [UserV2, UserV3, Address],
+        down: [UserV2],
+    })
+    .unwrap();
+
+    // heads = the frontier a full up-walk ends at.
+    assert_eq!(graph.heads(), vec![table_ref::<Address>(), table_ref::<UserV3>()]);
+
+    // The declaration matching the heads passes (tuple order is irrelevant).
+    graph.check_frontier::<(UserV3, Address)>().unwrap();
+    graph.check_frontier::<(Address, UserV3)>().unwrap();
+
+    // Declaring a non-head version: caught, named.
+    let err = graph.check_frontier::<(UserV2, Address)>().unwrap_err();
+    assert!(err.to_string().contains("`users` is declared at `UserV2`"), "{err}");
+    assert!(err.to_string().contains("`UserV3`"), "{err}");
+
+    // Forgetting a live table: caught, named.
+    let err = graph.check_frontier::<(UserV3,)>().unwrap_err();
+    assert!(err.to_string().contains("`addresses`"), "{err}");
+    assert!(err.to_string().contains("not declared"), "{err}");
+
+    // Declaring two versions of one table: caught.
+    let err = graph.check_frontier::<(UserV3, Address, UserV1)>().unwrap_err();
+    assert!(err.to_string().contains("declared more than once"), "{err}");
 }
 
 #[test]

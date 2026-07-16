@@ -79,10 +79,40 @@ impl Schema {
     }
 }
 
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// How a version struct comes into existence — the two mutually exclusive
+/// states, selected per table by [`Table::Origin`]:
+///
+/// - [`Root`]: the start of a chain, created empty at genesis (or adopted).
+///   Roots get `GENERATION = 1` automatically and **cannot** be the target
+///   of a forward migration (`Migrate: Table<Origin = Produced>`).
+/// - [`Produced`]: born from a migration; its generation derives from the
+///   producing `#[migration]` impl (max of `From` + 1).
+///
+/// Sealed: these two states are exhaustive by construction.
+pub trait Origin: sealed::Sealed {}
+
+/// Marker: a chain root. Declared with `#[root]` on the struct.
+pub struct Root;
+impl sealed::Sealed for Root {}
+impl Origin for Root {}
+
+/// Marker: produced by a migration (the derive's default).
+pub struct Produced;
+impl sealed::Sealed for Produced {}
+impl Origin for Produced {}
+
 /// A versioned table definition (e.g. `UserV1`, `UserV2`). One physical table
 /// (`NAME`) is shared by all of its version structs; exactly one version is
 /// current at a time (tracked per table by the ledger frontier).
 pub trait Table: Sized + 'static {
+    /// [`Root`] or [`Produced`] — see [`Origin`]. `#[derive(Table)]` sets
+    /// [`Produced`] unless the struct is marked `#[root]`.
+    type Origin: Origin;
+
     /// Physical table name, shared across versions.
     const NAME: &'static str;
 
@@ -91,7 +121,44 @@ pub trait Table: Sized + 'static {
     /// orphan ledger history.
     const VERSION_ID: &'static str;
 
+    /// The generation witness: a label whose only requirement is strict
+    /// monotonicity along migration edges (forward increases, reverse
+    /// decreases), asserted at compile time — making version-level cycles
+    /// unrepresentable in the build. A *checked witness*, not a trusted
+    /// claim: wrong numbers either fail the build or are harmless
+    /// relabelings; no assignment lets a cycle compile.
+    ///
+    /// Developers normally never write a number: `#[migration]` derives it
+    /// from the migration itself (max of the `From` tables + 1, via
+    /// [`Generation`]); only roots declare `#[generation(n)]`. Deliberately
+    /// NOT part of ledger identity — renumbering is meaningless and must
+    /// stay safe.
+    const GENERATION: u32;
+
     fn schema() -> Schema;
+}
+
+/// Where a table's generation number comes from. `#[derive(Table)]` emits
+/// `GENERATION` as a projection through this trait, so the value can be
+/// supplied by whichever macro knows it:
+///
+/// - `#[migration]` on the producing `Migrate` impl (the normal case):
+///   `max(From generations) + 1` — writing the migration IS declaring the
+///   generation.
+/// - `#[generation(n)]` / `#[generation(after = Parent)]` on the struct
+///   (roots, or manifest-style registration without `#[migration]`).
+///
+/// Declaring both is a coherence error (over-specification); declaring
+/// neither fails with the note below. A cyclic derivation (`A` from `B`
+/// from `A`) is a cyclic constant, which rustc rejects outright.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no generation",
+    note = "tables produced by a migration get one from `#[migration]` on their `Migrate` impl; \
+            roots (and manifest-style tables) declare `#[generation(n)]` or \
+            `#[generation(after = Parent)]` on the struct"
+)]
+pub trait Generation {
+    const VALUE: u32;
 }
 
 /// A table with a designated primary key: one of its [`Unique`] columns,

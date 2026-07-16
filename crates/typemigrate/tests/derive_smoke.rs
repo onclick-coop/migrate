@@ -10,6 +10,7 @@ impl Entity for Countries {
 
 #[allow(dead_code)] // fields are only reflected via schema(), never read
 #[derive(Table)]
+#[generation(1)] // no trailing digits in the name: declared explicitly
 #[table = "countries"]
 struct Country {
     #[key]
@@ -20,6 +21,7 @@ struct Country {
 
 #[allow(dead_code)] // fields are only reflected via schema(), never read
 #[derive(Table)]
+#[generation(after = Country)] // relative form: parent's generation + 1
 #[table = "countries"]
 #[version(id = "country_v2")]
 struct CountryV2 {
@@ -54,6 +56,32 @@ fn derive_respects_version_id_override() {
 }
 
 #[test]
+fn derive_sources_generation_from_attribute_forms() {
+    assert_eq!(Country::GENERATION, 1, "literal #[generation(1)]");
+    assert_eq!(CountryV2::GENERATION, 2, "#[generation(after = Country)]");
+    assert_eq!(<Country as Source>::MIN_GENERATION, 1);
+    assert_eq!(<Country as Source>::MAX_GENERATION, 1);
+}
+
+// The #[generation(..)] attribute is sugar: a hand-written Generation impl
+// satisfies the derive's projection identically.
+#[allow(dead_code)]
+#[derive(Table)]
+#[table = "hand_rolled"]
+struct HandRolled {
+    #[key]
+    id: i64,
+}
+impl typemigrate::Generation for HandRolled {
+    const VALUE: u32 = 7;
+}
+
+#[test]
+fn generation_impl_can_be_hand_written() {
+    assert_eq!(HandRolled::GENERATION, 7);
+}
+
+#[test]
 fn derive_emits_source_impl() {
     let tables = <Country as Source>::tables();
     assert_eq!(tables.len(), 1);
@@ -84,6 +112,33 @@ fn derive_emits_keyed_impl() {
     assert_eq!(<<Country as Keyed>::Key as Column>::NAME, "id");
     let row = Country { id: Id(42), name: "Erewhon".into(), motto: None };
     assert_eq!(row.key(), &Id(42));
+}
+
+mod nested {
+    use typemigrate::Table;
+
+    // pub(super): the marker module must land one visibility level up
+    // (pub(in super::super)) or the Keyed impl leaks — found by the
+    // playground's frontier-gateway experiment.
+    #[allow(dead_code)]
+    #[derive(Table)]
+    #[root]
+    #[table = "things"]
+    pub(super) struct ThingV1 {
+        #[key]
+        pub(super) id: i64,
+    }
+}
+
+#[test]
+fn derive_handles_pub_super_structs() {
+    use typemigrate::Keyed;
+    assert_eq!(<<nested::ThingV1 as Keyed>::Key as Column>::NAME, "id");
+}
+
+#[test]
+fn root_tables_are_generation_one_automatically() {
+    assert_eq!(nested::ThingV1::GENERATION, 1, "#[root] implies generation 1");
 }
 
 #[test]

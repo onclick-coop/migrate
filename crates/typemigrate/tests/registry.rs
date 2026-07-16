@@ -13,6 +13,7 @@ impl Entity for Widgets {
 
 #[allow(dead_code)]
 #[derive(Table)]
+#[root]
 #[table = "widgets"]
 struct WidgetV1 {
     #[key]
@@ -60,6 +61,11 @@ fn impls_self_register_with_type_derived_color() {
     let reverse = graph.edges().iter().find(|e| e.color == EdgeColor::Reverse).unwrap();
     assert_eq!(reverse.from[0].version, "WidgetV2");
     assert_eq!(reverse.to.version, "WidgetV1");
+
+    // Generations: the #[root] is 1 automatically; WidgetV2's came from its migration
+    // (max(From) + 1) — no number was written for it anywhere.
+    assert_eq!(WidgetV1::GENERATION, 1);
+    assert_eq!(WidgetV2::GENERATION, 2);
 
     // Full derivation runs on the collected edges.
     assert_eq!(graph.steps().len(), 1);

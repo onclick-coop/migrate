@@ -1,5 +1,5 @@
 error: #[migration] must be on an `impl Migrate for ...` or `impl MigrateDown for ...` block, not an inherent impl
-  --> tests/compile_fail/migration_on_inherent_impl.rs:14:6
+  --> tests/compile_fail/migration_on_inherent_impl.rs:15:6
    |
-14 | impl Thing {
+15 | impl Thing {
    |      ^^^^^

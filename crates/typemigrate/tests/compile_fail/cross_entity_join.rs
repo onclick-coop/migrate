@@ -14,6 +14,7 @@ impl Entity for Venues {
 }
 
 #[derive(Table)]
+#[generation(1)]
 #[table = "countries"]
 struct Country {
     #[key]
@@ -21,6 +22,7 @@ struct Country {
 }
 
 #[derive(Table)]
+#[generation(1)]
 #[table = "events"]
 struct Event {
     #[key]
@@ -29,6 +31,7 @@ struct Event {
 }
 
 #[derive(Table)]
+#[generation(1)]
 #[table = "summaries"]
 struct Summary {
     #[key]

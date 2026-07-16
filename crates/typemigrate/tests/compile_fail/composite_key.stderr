@@ -1,6 +1,6 @@
 error: composite primary keys are not supported yet: only one #[key] field is allowed (per-column uniqueness evidence would be unsound)
-  --> tests/compile_fail/composite_key.rs:12:5
+  --> tests/compile_fail/composite_key.rs:13:5
    |
-12 | /     #[key]
-13 | |     number: i64,
+13 | /     #[key]
+14 | |     number: i64,
    | |_______________^

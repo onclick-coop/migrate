@@ -51,6 +51,17 @@ impl MigrationEdge {
     where
         M: Migrate + ToRow,
     {
+        // Post-monomorphization generation witness (stable inline-const):
+        // fires for EVERY registration path — including manifest-style
+        // `migrations![...]`, which never runs the `#[migration]` macro and
+        // would otherwise skip the build-time check.
+        const {
+            assert!(
+                M::GENERATION > <M::From as Source>::MAX_GENERATION,
+                "generation witness violated: a forward migration's target GENERATION must be \
+                 greater than every source's"
+            )
+        };
         Self {
             from: <M::From as Source>::tables(),
             from_schemas: <M::From as Source>::schemas(),
@@ -65,6 +76,14 @@ impl MigrationEdge {
     where
         M: MigrateDown + ToRow,
     {
+        // As `forward`: the witness net that covers manifest registration.
+        const {
+            assert!(
+                M::GENERATION < <M::From as Source>::MIN_GENERATION,
+                "generation witness violated: a reverse migration's target GENERATION must be \
+                 less than every source's"
+            )
+        };
         Self {
             from: <M::From as Source>::tables(),
             from_schemas: <M::From as Source>::schemas(),
