@@ -185,7 +185,7 @@ fn adopt_items_at_v1(conn: &mut rusqlite::Connection) {
     SqliteRunner::new(conn).ensure_ledger().unwrap();
     conn.execute_batch(&format!(
         "{};",
-        <Sqlite as Backend>::create_table_sql(&ItemV1::schema(), None)
+        <Sqlite as Backend>::create_table_sql(&ItemV1::schema(), None, &[])
     ))
     .unwrap();
     conn.execute(
@@ -303,7 +303,7 @@ fn sqlite_strict_tables_enforce_kinds() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(&format!(
         "{};",
-        <Sqlite as Backend>::create_table_sql(&ItemV4::schema(), None)
+        <Sqlite as Backend>::create_table_sql(&ItemV4::schema(), None, &[])
     ))
     .unwrap();
     let bad = conn.execute(

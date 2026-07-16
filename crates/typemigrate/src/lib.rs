@@ -58,6 +58,7 @@ pub use postgres;
 /// Re-exported for user code targeting the SQLite backend.
 pub use rusqlite;
 
+pub use backend::d1::{D1, D1Client};
 pub use backend::pg::Postgres;
 pub use backend::sqlite::Sqlite;
 pub use backend::{Arg, Backend, ScanKey};
@@ -72,8 +73,8 @@ pub use migrate::{Migrate, MigrateDown};
 pub use row::{FromColumn, FromRow, ToColumn, ToRow};
 pub use rows::IntoRows;
 pub use runner::{
-    DownPlan, DownTo, PgRunner, PlannedDown, PlannedUp, Runner, SqliteRunner, SyncPlan, SyncReport,
-    Target,
+    D1Runner, DownPlan, DownTo, PgRunner, PlannedDown, PlannedUp, Runner, SqliteRunner, SyncPlan,
+    SyncReport, Target,
 };
 pub use source::{Grouped, GroupedFk, Source, TableRef, table_ref};
 pub use table::{

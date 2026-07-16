@@ -4,8 +4,8 @@
 //! testable as plain data).
 
 use typemigrate::{
-    EdgeColor, GraphError, MigrateError, MigrationEdge, MigrationGraph, Postgres, Schema, Sqlite,
-    TableRef,
+    D1, EdgeColor, GraphError, MigrateError, MigrationEdge, MigrationGraph, Postgres, Schema,
+    Sqlite, TableRef,
 };
 
 fn t(table: &'static str, version: &'static str) -> TableRef {
@@ -27,6 +27,10 @@ fn run_stub_sqlite(_: &mut <Sqlite as typemigrate::Backend>::Cx<'_>) -> Result<(
     Ok(())
 }
 
+fn run_stub_d1(_: &mut <D1 as typemigrate::Backend>::Cx<'_>) -> Result<(), MigrateError> {
+    Ok(())
+}
+
 fn edge(color: EdgeColor, from: &[TableRef], to: TableRef) -> MigrationEdge {
     MigrationEdge {
         from: from.to_vec(),
@@ -36,6 +40,7 @@ fn edge(color: EdgeColor, from: &[TableRef], to: TableRef) -> MigrationEdge {
         schema: schema_stub,
         run_pg: run_stub_pg,
         run_sqlite: run_stub_sqlite,
+        run_d1: run_stub_d1,
         // Distinct per (from, to) fixture edge, so the identical-edge dedup
         // in MigrationGraph::new never collapses deliberate duplicates.
         type_name: to.version,

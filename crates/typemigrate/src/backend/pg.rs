@@ -244,7 +244,9 @@ impl Backend for Postgres {
         Ok(())
     }
 
-    fn create_table_sql(schema: &Schema, name: Option<&str>) -> String {
+    fn create_table_sql(schema: &Schema, name: Option<&str>, _step_shadows: &[&str]) -> String {
+        // FK objects are detached/re-attached around the swap instead —
+        // definitions re-resolve by name to the swapped-in tables.
         schema.create_sql(name)
     }
 

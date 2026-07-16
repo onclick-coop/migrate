@@ -2,6 +2,7 @@
 //! impls and the graph builder, and the per-edge execution glue.
 
 use crate::backend::Backend;
+use crate::backend::d1::D1;
 use crate::backend::pg::Postgres;
 use crate::backend::sqlite::Sqlite;
 use crate::column::JoinSpec;
@@ -48,6 +49,7 @@ pub struct MigrationEdge {
     /// Unconditional until the wasm transport forces feature-gating.
     pub run_pg: RunFn<Postgres>,
     pub run_sqlite: RunFn<Sqlite>,
+    pub run_d1: RunFn<D1>,
     /// Full Rust path of the destination type (`core::any::type_name`).
     /// Diagnostic identity: lets version-id collisions name both culprit
     /// types, and lets identical re-registrations dedup silently.
@@ -62,8 +64,8 @@ pub struct MigrationEdge {
 impl MigrationEdge {
     pub fn forward<M>() -> Self
     where
-        M: Migrate + ToRow<Postgres> + ToRow<Sqlite>,
-        M::On: Fetch<Postgres, M::From> + Fetch<Sqlite, M::From>,
+        M: Migrate + ToRow<Postgres> + ToRow<Sqlite> + ToRow<D1>,
+        M::On: Fetch<Postgres, M::From> + Fetch<Sqlite, M::From> + Fetch<D1, M::From>,
     {
         // Post-monomorphization generation witness (stable inline-const):
         // fires for EVERY registration path — including manifest-style
@@ -84,6 +86,7 @@ impl MigrationEdge {
             schema: M::schema,
             run_pg: run_edge::<Postgres, M, ForwardBody>,
             run_sqlite: run_edge::<Sqlite, M, ForwardBody>,
+            run_d1: run_edge::<D1, M, ForwardBody>,
             type_name: core::any::type_name::<M>(),
             code_hash: "",
         }
@@ -91,8 +94,8 @@ impl MigrationEdge {
 
     pub fn reverse<M>() -> Self
     where
-        M: MigrateDown + ToRow<Postgres> + ToRow<Sqlite>,
-        M::On: Fetch<Postgres, M::From> + Fetch<Sqlite, M::From>,
+        M: MigrateDown + ToRow<Postgres> + ToRow<Sqlite> + ToRow<D1>,
+        M::On: Fetch<Postgres, M::From> + Fetch<Sqlite, M::From> + Fetch<D1, M::From>,
     {
         // As `forward`: the witness net that covers manifest registration.
         const {
@@ -110,6 +113,7 @@ impl MigrationEdge {
             schema: M::schema,
             run_pg: run_edge::<Postgres, M, ReverseBody>,
             run_sqlite: run_edge::<Sqlite, M, ReverseBody>,
+            run_d1: run_edge::<D1, M, ReverseBody>,
             type_name: core::any::type_name::<M>(),
             code_hash: "",
         }

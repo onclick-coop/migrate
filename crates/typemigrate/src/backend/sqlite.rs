@@ -79,7 +79,7 @@ fn params<'a>(args: &'a [Arg<'_>]) -> Vec<&'a dyn rusqlite::types::ToSql> {
         .collect()
 }
 
-fn sqlite_type(kind: SqlKind) -> &'static str {
+pub(crate) fn sqlite_type(kind: SqlKind) -> &'static str {
     match kind {
         SqlKind::Boolean | SqlKind::Integer | SqlKind::BigInt => "INTEGER",
         SqlKind::DoublePrecision => "REAL",
@@ -89,7 +89,7 @@ fn sqlite_type(kind: SqlKind) -> &'static str {
 
 /// SQLite rendering of a declared default. Booleans are INTEGER 0/1 under
 /// STRICT; expression defaults need parentheses.
-fn default_sql(default: ColumnDefault) -> String {
+pub(crate) fn default_sql(default: ColumnDefault) -> String {
     match default {
         ColumnDefault::Value(SqlValue::Int(i)) => i.to_string(),
         ColumnDefault::Value(SqlValue::Float(f)) => f.to_string(),
@@ -368,39 +368,74 @@ impl Backend for Sqlite {
         Ok(())
     }
 
-    fn create_table_sql(schema: &Schema, name: Option<&str>) -> String {
-        let name = name.unwrap_or(schema.table);
-        let columns = schema
-            .columns
-            .iter()
-            .map(|c| {
-                let mut def = format!("\"{}\" {}", c.name, sqlite_type(c.kind));
-                if !c.nullable {
-                    def.push_str(" NOT NULL");
-                }
-                if c.primary_key {
-                    def.push_str(" PRIMARY KEY");
-                }
-                if c.unique {
-                    def.push_str(" UNIQUE");
-                }
-                if let Some(default) = c.default {
-                    def.push_str(" DEFAULT ");
-                    def.push_str(&default_sql(default));
-                }
-                if let Some((table, column)) = c.references {
-                    def.push_str(&format!(" REFERENCES \"{table}\"(\"{column}\")"));
-                }
-                def
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("CREATE TABLE \"{name}\" ({columns}) STRICT")
+    fn create_table_sql(schema: &Schema, name: Option<&str>, _step_shadows: &[&str]) -> String {
+        // FK enforcement is off on this connection: clauses re-resolve by
+        // name at the post-swap foreign_key_check, no mapping needed.
+        create_table_sql(schema, name, &[])
     }
 
     fn log_ddl(prefix: &str) -> String {
-        format!(
-            "CREATE TABLE IF NOT EXISTS {prefix}_log (\n\
+        log_ddl(prefix)
+    }
+
+    fn frontier_ddl(prefix: &str) -> String {
+        frontier_ddl(prefix)
+    }
+
+    fn insert_log_sql(prefix: &str) -> String {
+        insert_log_sql(prefix)
+    }
+
+    fn edge_run(edge: &MigrationEdge) -> RunFn<Self> {
+        edge.run_sqlite
+    }
+}
+
+/// The SQLite *dialect*, shared by every backend that speaks it (native
+/// SQLite here; D1 over HTTP). Rendering only — execution strategy stays
+/// per-backend.
+pub(crate) fn create_table_sql(
+    schema: &Schema,
+    name: Option<&str>,
+    shadow_refs: &[&str],
+) -> String {
+    let name = name.unwrap_or(schema.table);
+    let columns = schema
+        .columns
+        .iter()
+        .map(|c| {
+            let mut def = format!("\"{}\" {}", c.name, sqlite_type(c.kind));
+            if !c.nullable {
+                def.push_str(" NOT NULL");
+            }
+            if c.primary_key {
+                def.push_str(" PRIMARY KEY");
+            }
+            if c.unique {
+                def.push_str(" UNIQUE");
+            }
+            if let Some(default) = c.default {
+                def.push_str(" DEFAULT ");
+                def.push_str(&default_sql(default));
+            }
+            if let Some((table, column)) = c.references {
+                let target = if shadow_refs.contains(&table) {
+                    crate::edge::shadow_name(table)
+                } else {
+                    table.to_string()
+                };
+                def.push_str(&format!(" REFERENCES \"{target}\"(\"{column}\")"));
+            }
+            def
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("CREATE TABLE \"{name}\" ({columns}) STRICT")
+}
+
+pub(crate) fn log_ddl(prefix: &str) -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {prefix}_log (\n\
              \x20   seq        INTEGER PRIMARY KEY AUTOINCREMENT,\n\
              \x20   step_id    TEXT NOT NULL,\n\
              \x20   run_id     INTEGER NOT NULL,\n\
@@ -411,27 +446,22 @@ impl Backend for Sqlite {
              \x20   started_at TEXT,\n\
              \x20   finished_at TEXT\n\
              )"
-        )
-    }
+    )
+}
 
-    fn frontier_ddl(prefix: &str) -> String {
-        format!(
-            "CREATE TABLE IF NOT EXISTS {prefix}_frontier (\n\
-             \x20   table_name TEXT PRIMARY KEY,\n\
-             \x20   version    TEXT NOT NULL\n\
-             )"
-        )
-    }
+pub(crate) fn frontier_ddl(prefix: &str) -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {prefix}_frontier (\n\
+         \x20   table_name TEXT PRIMARY KEY,\n\
+         \x20   version    TEXT NOT NULL\n\
+         )"
+    )
+}
 
-    fn insert_log_sql(prefix: &str) -> String {
-        format!(
-            "INSERT INTO {prefix}_log (step_id, run_id, direction, edges, code_hash, status, \
-             started_at, finished_at) \
-             VALUES ($1, $2, $3, $4, $5, 'applied', datetime('now'), datetime('now'))"
-        )
-    }
-
-    fn edge_run(edge: &MigrationEdge) -> RunFn<Self> {
-        edge.run_sqlite
-    }
+pub(crate) fn insert_log_sql(prefix: &str) -> String {
+    format!(
+        "INSERT INTO {prefix}_log (step_id, run_id, direction, edges, code_hash, status, \
+         started_at, finished_at) \
+         VALUES ($1, $2, $3, $4, $5, 'applied', datetime('now'), datetime('now'))"
+    )
 }

@@ -16,6 +16,7 @@
 //! with the D1/wasm transport, where it stops being cfg noise and starts
 //! being forced (the `postgres` crate does not build on wasm).
 
+pub mod d1;
 pub mod pg;
 pub mod sqlite;
 
@@ -136,7 +137,12 @@ pub trait Backend: Sized + 'static {
 
     // ----- dialect -----
 
-    fn create_table_sql(schema: &Schema, name: Option<&str>) -> String;
+    /// `step_shadows`: tables of the current step that presently exist as
+    /// shadows (`<table>__next`). Backends whose FK clauses bind to table
+    /// OBJECTS (D1: enforcement can't be disabled, and clauses follow
+    /// renames) must point REFERENCES at the shadow so the swap rename
+    /// carries them to the final name; name-resolving backends ignore it.
+    fn create_table_sql(schema: &Schema, name: Option<&str>, step_shadows: &[&str]) -> String;
     fn log_ddl(prefix: &str) -> String;
     fn frontier_ddl(prefix: &str) -> String;
     /// Parameterized one-log-row insert: `$1` step_id, `$2` run_id,

@@ -15,6 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::backend::d1::D1;
 use crate::backend::pg::Postgres;
 use crate::backend::sqlite::Sqlite;
 use crate::backend::{Arg, Backend};
@@ -150,6 +151,8 @@ pub struct Runner<'a, B: Backend> {
 pub type PgRunner<'a> = Runner<'a, Postgres>;
 /// The SQLite runner (`Runner::new(&mut rusqlite::Connection)`).
 pub type SqliteRunner<'a> = Runner<'a, Sqlite>;
+/// The Cloudflare D1 runner (`Runner::new(&mut D1Client)`).
+pub type D1Runner<'a> = Runner<'a, D1>;
 
 impl<'a, B: Backend> Runner<'a, B>
 where
@@ -619,7 +622,7 @@ where
                 })
                 .expect("a root always has an outgoing edge");
             let mut cx = B::begin(self.conn)?;
-            B::execute(&mut cx, &B::create_table_sql(&schema, None), &[])?;
+            B::execute(&mut cx, &B::create_table_sql(&schema, None, &[]), &[])?;
             B::execute(
                 &mut cx,
                 &format!(
@@ -713,11 +716,20 @@ where
         let prefix = self.ledger_prefix.clone();
         let mut cx = B::begin(self.conn)?;
 
+        let shadowed: Vec<&str> = step
+            .edges
+            .iter()
+            .map(|&ei| (graph.edges()[ei].schema)().table)
+            .collect();
         for &ei in &step.edges {
             let schema = (graph.edges()[ei].schema)();
+            let shadow = shadow_name(schema.table);
+            // A crashed run on a transactionless backend (D1) strands its
+            // shadows; a stranded shadow must not block the restart.
+            B::execute(&mut cx, &format!("DROP TABLE IF EXISTS \"{shadow}\""), &[])?;
             B::execute(
                 &mut cx,
-                &B::create_table_sql(&schema, Some(&shadow_name(schema.table))),
+                &B::create_table_sql(&schema, Some(&shadow), &shadowed),
                 &[],
             )?;
         }
@@ -738,10 +750,23 @@ where
         let fk_state = B::fk_prepare_swap(&mut cx, &swapped)?;
 
         // Atomic swap (transactional DDL): reads are done, replace tables.
+        // ALL old tables go first, children before parents — on backends
+        // where FK clauses bind to table objects and enforcement never
+        // turns off (D1), dropping a parent while a child still holds rows
+        // creates a deferred violation that later drops cannot settle.
+        // Child-first never creates one. Then every shadow renames in.
+        let mut removed: Vec<&str> = step
+            .targets
+            .iter()
+            .filter(|t| !step.creates.contains(&t.table))
+            .map(|t| t.table)
+            .collect();
+        removed.extend(step.drops.iter().copied());
+        let old_schemas = source_schemas(graph, &step.edges);
+        for table in order_child_first(removed, &old_schemas) {
+            B::execute(&mut cx, &format!("DROP TABLE \"{table}\""), &[])?;
+        }
         for target in &step.targets {
-            if !step.creates.contains(&target.table) {
-                B::execute(&mut cx, &format!("DROP TABLE \"{}\"", target.table), &[])?;
-            }
             B::execute(
                 &mut cx,
                 &format!(
@@ -751,9 +776,6 @@ where
                 ),
                 &[],
             )?;
-        }
-        for dropped in &step.drops {
-            B::execute(&mut cx, &format!("DROP TABLE \"{dropped}\""), &[])?;
         }
         let renamed: Vec<&str> = step.targets.iter().map(|t| t.table).collect();
         B::fk_finish_swap(&mut cx, fk_state, &renamed, &step.drops)?;
@@ -790,11 +812,20 @@ where
         let prefix = self.ledger_prefix.clone();
         let mut cx = B::begin(self.conn)?;
 
+        let shadowed: Vec<&str> = step
+            .reverse_edges
+            .iter()
+            .map(|&ri| (graph.edges()[ri].schema)().table)
+            .collect();
         for &ri in &step.reverse_edges {
             let schema = (graph.edges()[ri].schema)();
+            let shadow = shadow_name(schema.table);
+            // A crashed run on a transactionless backend (D1) strands its
+            // shadows; a stranded shadow must not block the restart.
+            B::execute(&mut cx, &format!("DROP TABLE IF EXISTS \"{shadow}\""), &[])?;
             B::execute(
                 &mut cx,
-                &B::create_table_sql(&schema, Some(&shadow_name(schema.table))),
+                &B::create_table_sql(&schema, Some(&shadow), &shadowed),
                 &[],
             )?;
         }
@@ -814,14 +845,22 @@ where
         swapped.extend(step.creates.iter().copied());
         let fk_state = B::fk_prepare_swap(&mut cx, &swapped)?;
 
-        // Swap back: restore every source table. A source that the forward
-        // step rewrote (same NAME among targets) currently exists and is
-        // dropped first; a source the forward step dropped does not, so the
-        // shadow renames straight into place.
+        // Swap back: restore every source table. All current tables go
+        // first (a rewritten source's current form, plus the forward step's
+        // creates), children before parents — see run_step_up; then shadows
+        // rename straight into place.
+        let mut removed: Vec<&str> = step
+            .sources
+            .iter()
+            .filter(|s| target_tables.contains(s.table))
+            .map(|s| s.table)
+            .collect();
+        removed.extend(step.creates.iter().copied());
+        let current_schemas = target_schemas(graph, &step.edges);
+        for table in order_child_first(removed, &current_schemas) {
+            B::execute(&mut cx, &format!("DROP TABLE \"{table}\""), &[])?;
+        }
         for source in &step.sources {
-            if target_tables.contains(source.table) {
-                B::execute(&mut cx, &format!("DROP TABLE \"{}\"", source.table), &[])?;
-            }
             B::execute(
                 &mut cx,
                 &format!(
@@ -831,9 +870,6 @@ where
                 ),
                 &[],
             )?;
-        }
-        for created in &step.creates {
-            B::execute(&mut cx, &format!("DROP TABLE \"{created}\""), &[])?;
         }
         let renamed: Vec<&str> = step.sources.iter().map(|s| s.table).collect();
         B::fk_finish_swap(&mut cx, fk_state, &renamed, &step.creates)?;
@@ -905,6 +941,59 @@ struct LatestLogRow {
     direction: String,
     code_hash: String,
     run_id: i64,
+}
+
+/// Schemas of the step's SOURCE versions (the shapes being dropped on the
+/// way up), one per table.
+fn source_schemas(graph: &MigrationGraph, edge_indices: &[usize]) -> Vec<crate::table::Schema> {
+    let mut schemas: Vec<crate::table::Schema> = Vec::new();
+    for &ei in edge_indices {
+        let edge = &graph.edges()[ei];
+        for (i, from) in edge.from.iter().enumerate() {
+            if !schemas.iter().any(|s| s.table == from.table) {
+                schemas.push((edge.from_schemas[i])());
+            }
+        }
+    }
+    schemas
+}
+
+/// Schemas of the step's TARGET versions (the shapes being dropped on the
+/// way down), one per table.
+fn target_schemas(graph: &MigrationGraph, edge_indices: &[usize]) -> Vec<crate::table::Schema> {
+    let mut schemas: Vec<crate::table::Schema> = Vec::new();
+    for &ei in edge_indices {
+        let schema = (graph.edges()[ei].schema)();
+        if !schemas.iter().any(|s| s.table == schema.table) {
+            schemas.push(schema);
+        }
+    }
+    schemas
+}
+
+/// Order tables so no table is dropped while another remaining table's
+/// schema still REFERENCES it (children first). FK cycles fall back to the
+/// given order.
+fn order_child_first(tables: Vec<&str>, schemas: &[crate::table::Schema]) -> Vec<String> {
+    let mut remaining = tables;
+    let mut out = Vec::with_capacity(remaining.len());
+    while !remaining.is_empty() {
+        let next = remaining
+            .iter()
+            .position(|t| {
+                !remaining.iter().any(|other| {
+                    other != t
+                        && schemas.iter().find(|s| s.table == *other).is_some_and(|s| {
+                            s.columns
+                                .iter()
+                                .any(|c| c.references.is_some_and(|(rt, _)| rt == *t))
+                        })
+                })
+            })
+            .unwrap_or(0);
+        out.push(remaining.remove(next).to_string());
+    }
+    out
 }
 
 /// One code hash per step: the sorted, joined hashes of its edges (empty
