@@ -20,26 +20,21 @@ use crate::edge::{StepContext, shadow_name};
 use crate::error::MigrateError;
 use crate::graph::{MigrationGraph, Step, StepId};
 use crate::ledger::{DEFAULT_PREFIX, frontier_ddl, log_ddl};
-use crate::source::TableRef;
+use crate::source::{TableRef, table_ref};
+use crate::table::Table;
 
 /// Fixed key for `pg_advisory_lock`, held for the whole run so concurrent
 /// instances cannot race the swap.
 pub const ADVISORY_LOCK_KEY: i64 = 0x7479_7065_6d69_6772; // "typemigr"
 
-/// Selector for a down walk: which point in history to return to.
+/// Selector for a *history-addressed* down walk ("undo that run").
+/// State-addressed rollback ("take users back to `UserV2`") is
+/// [`Runner::plan_sync`] with a pinned [`Target`] — pins superseded the old
+/// count-based (`Steps(n)`) and per-table selectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DownTo<'a> {
-    /// Undo the last `n` currently-applied steps, in reverse log order.
-    /// (A log suffix is always dependency-closed: dependents can only have
-    /// been applied later.)
-    Steps(usize),
-    /// Revert every step applied by the most recent `up()` run that is
-    /// still in effect.
+pub enum DownTo {
+    /// Revert every step applied by the most recent run still in effect.
     LastRun,
-    /// Walk one table's chain back to a named version. Steps are atomic, so
-    /// other tables produced by the same steps are dragged along — the plan
-    /// makes that visible before execution.
-    Table { table: &'a str, version: &'a str },
 }
 
 /// One step of a down plan, in execution order (most recent first).
@@ -61,6 +56,85 @@ pub struct PlannedDown {
 #[derive(Debug, Clone, Default)]
 pub struct DownPlan {
     pub entries: Vec<PlannedDown>,
+}
+
+/// Declarative target state: the DAG heads by default, with explicit *pins*
+/// holding named tables at named versions. Absence means "head" — the
+/// common path declares nothing (no list to forget to maintain); a pin is a
+/// deliberate hold or rollback. Rollback-by-deploying-old-code falls out:
+/// an old commit's pins describe its era's state.
+#[derive(Debug, Clone, Default)]
+pub struct Target {
+    pins: Vec<TableRef>,
+    complete: bool,
+}
+
+impl Target {
+    /// Everything at its head — equivalent to `up()`.
+    pub fn heads() -> Self {
+        Self::default()
+    }
+
+    /// Exactly the declared state: every table in the [`Frontier`] tuple is
+    /// pinned, and the plan must end with **no other tables live**
+    /// (unreachable declarations error instead of silently leaving extras).
+    /// This is the frontier config wearing its third hat: the same tuple
+    /// that gates the app and feeds `check_frontier` drives sync — deploying
+    /// an old commit and syncing to *its* declared state is rollback.
+    ///
+    /// [`Frontier`]: crate::frontier::Frontier
+    pub fn exactly<F: crate::frontier::Frontier>() -> Self {
+        Self { pins: F::tables(), complete: true }
+    }
+
+    /// Hold `T`'s table at `T`'s version. Steps are atomic, so sibling
+    /// tables produced by the same steps unwind too — the plan makes every
+    /// consequence visible before execution.
+    pub fn pin<T: Table>(mut self) -> Self {
+        self.pins.push(table_ref::<T>());
+        self
+    }
+
+    pub fn pins(&self) -> &[TableRef] {
+        &self.pins
+    }
+}
+
+/// One forward step of a sync plan.
+#[derive(Debug, Clone)]
+pub struct PlannedUp {
+    /// Index into [`MigrationGraph::steps`].
+    pub step: usize,
+    pub step_id: StepId,
+    pub sources: Vec<TableRef>,
+    pub targets: Vec<TableRef>,
+}
+
+/// An inspectable, validated sync plan: downs (reverse log order, executed
+/// first), then ups (topological order), and the frontier the database ends
+/// at. Execute with [`Runner::run_sync`] — a plan containing downs is
+/// consented to by inspecting and running it, same contract as `run_down`.
+#[derive(Debug, Clone, Default)]
+pub struct SyncPlan {
+    pub downs: Vec<PlannedDown>,
+    pub ups: Vec<PlannedUp>,
+    /// Projected frontier after the plan runs (table -> version). Tables
+    /// removed by unwinding (e.g. one created by a step a pin reverts) are
+    /// simply absent — visible before anything executes.
+    pub frontier: HashMap<String, String>,
+}
+
+impl SyncPlan {
+    pub fn is_empty(&self) -> bool {
+        self.downs.is_empty() && self.ups.is_empty()
+    }
+}
+
+/// What [`Runner::run_sync`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SyncReport {
+    pub reverted: usize,
+    pub applied: usize,
 }
 
 pub struct Runner<'a> {
@@ -143,36 +217,7 @@ impl<'a> Runner<'a> {
         self.ensure_ledger()?;
         let run_id = self.next_run_id()?;
         let mut frontier = self.frontier()?;
-
-        // Genesis: roots whose physical table has no frontier entry yet are
-        // created empty, at the start of history. Root DDL comes from the
-        // source side of an outgoing edge (roots are never edge targets).
-        for root in graph.roots() {
-            if frontier.contains_key(root.table) {
-                continue;
-            }
-            let schema = graph
-                .edges()
-                .iter()
-                .find_map(|e| {
-                    e.from
-                        .iter()
-                        .position(|f| f.version == root.version)
-                        .map(|i| (e.from_schemas[i])())
-                })
-                .expect("a root always has an outgoing edge");
-            let mut txn = self.client.transaction()?;
-            txn.execute(&schema.create_sql(None), &[])?;
-            txn.execute(
-                &format!(
-                    "INSERT INTO {}_frontier (table_name, version) VALUES ($1, $2)",
-                    self.ledger_prefix
-                ),
-                &[&root.table, &root.version],
-            )?;
-            txn.commit()?;
-            frontier.insert(root.table.to_string(), root.version.to_string());
-        }
+        self.ensure_roots(graph, &mut frontier)?;
 
         let mut applied = 0;
         for step in graph.steps() {
@@ -202,12 +247,232 @@ impl<'a> Runner<'a> {
     pub fn plan_down(
         &mut self,
         graph: &MigrationGraph,
-        to: DownTo<'_>,
+        to: DownTo,
     ) -> Result<DownPlan, MigrateError> {
         self.ensure_ledger()?;
         let steps = graph.steps();
+        let applied = self.applied_up_rows()?;
+        let applied_seq: HashMap<&str, i64> =
+            applied.iter().map(|(id, seq, _)| (id.as_str(), *seq)).collect();
+        let step_of_id: HashMap<&str, usize> =
+            steps.iter().enumerate().map(|(i, s)| (s.id.0.as_str(), i)).collect();
 
-        // Currently applied = the step's latest log row is an `up`.
+        let mut selected: Vec<usize> = Vec::new();
+        match to {
+            DownTo::LastRun => {
+                let Some(last_run) = applied.iter().map(|(_, _, run)| *run).max() else {
+                    return Err(MigrateError::new("no applied steps to revert"));
+                };
+                for (id, _, run) in &applied {
+                    if *run == last_run {
+                        let si = step_of_id.get(id.as_str()).copied().ok_or_else(|| {
+                            MigrateError::new(format!(
+                                "step `{id}` is applied in the log but does not exist in the \
+                                 current graph"
+                            ))
+                        })?;
+                        selected.push(si);
+                    }
+                }
+            }
+        }
+
+        let entries = assemble_down_entries(steps, &applied_seq, selected)?;
+        simulate_downs(self.frontier()?, steps, &entries)?;
+        Ok(DownPlan { entries })
+    }
+
+    /// Resolve a declared [`Target`] against the database into a mixed plan:
+    /// downs for tables past their pins (with dependency closure — coupled
+    /// tables unwind too, visibly), ups for everything behind its reachable
+    /// head, and the projected end frontier. Read-only; fails if a pinned
+    /// state is unreachable (no down coverage, unknown table/version).
+    pub fn plan_sync(
+        &mut self,
+        graph: &MigrationGraph,
+        target: &Target,
+    ) -> Result<SyncPlan, MigrateError> {
+        self.ensure_ledger()?;
+        let steps = graph.steps();
+        for (i, pin) in target.pins().iter().enumerate() {
+            if target.pins()[..i].iter().any(|p| p.table == pin.table) {
+                return Err(MigrateError::new(format!(
+                    "table `{}` is pinned more than once",
+                    pin.table
+                )));
+            }
+        }
+        let applied = self.applied_up_rows()?;
+        let applied_seq: HashMap<&str, i64> =
+            applied.iter().map(|(id, seq, _)| (id.as_str(), *seq)).collect();
+        let frontier = self.frontier()?;
+
+        // --- Downs: for each pin sitting below the current frontier, walk
+        // the chain back, pulling in the dependency closure. Dead ends
+        // (unapplied history, table created here, pin ahead of frontier)
+        // just stop the walk — the final projection check reports anything
+        // unreachable.
+        let mut selected: Vec<usize> = Vec::new();
+        let mut selected_set: HashSet<usize> = HashSet::new();
+        for pin in target.pins() {
+            let Some(mut current) = frontier.get(pin.table).cloned() else { continue };
+            while current != pin.version {
+                let Some(producer) = steps.iter().position(|s| {
+                    s.targets.iter().any(|t| t.table == pin.table && t.version == current)
+                }) else {
+                    break;
+                };
+                if !applied_seq.contains_key(steps[producer].id.0.as_str()) {
+                    break;
+                }
+                extend_down_closure(steps, &applied_seq, &mut selected, &mut selected_set, producer);
+                current = match steps[producer].sources.iter().find(|s| s.table == pin.table) {
+                    Some(source) => source.version.to_string(),
+                    None => break, // the pin's table is created by this step
+                };
+            }
+        }
+        let downs = assemble_down_entries(steps, &applied_seq, selected)?;
+        let mut sim = simulate_downs(frontier, steps, &downs)?;
+
+        // --- Ups: the pending walk over the post-down state, with pins as
+        // ceilings — a step consuming a pinned version would move past the
+        // pin, so it (and transitively its dependents, via the pending
+        // mechanics) is skipped. Genesis roots are projected in first.
+        for root in graph.roots() {
+            sim.entry(root.table.to_string()).or_insert_with(|| root.version.to_string());
+        }
+        let mut ups = Vec::new();
+        for (si, step) in steps.iter().enumerate() {
+            if selected_set.contains(&si)
+                || step.sources.iter().any(|s| target.pins().contains(s))
+            {
+                continue;
+            }
+            let pending = step
+                .sources
+                .iter()
+                .all(|s| sim.get(s.table).map(String::as_str) == Some(s.version));
+            if !pending {
+                continue;
+            }
+            ups.push(PlannedUp {
+                step: si,
+                step_id: step.id.clone(),
+                sources: step.sources.clone(),
+                targets: step.targets.clone(),
+            });
+            for dropped in &step.drops {
+                sim.remove(*dropped);
+            }
+            for t in &step.targets {
+                sim.insert(t.table.to_string(), t.version.to_string());
+            }
+        }
+
+        // --- Every pin must be exactly reached.
+        for pin in target.pins() {
+            if sim.get(pin.table).map(String::as_str) != Some(pin.version) {
+                let actual = sim
+                    .get(pin.table)
+                    .map(|v| format!("`{v}`"))
+                    .unwrap_or_else(|| "absent".to_string());
+                return Err(MigrateError::new(format!(
+                    "cannot reach pinned `{}` at `{}`: the plan would end with the table {actual}",
+                    pin.table, pin.version
+                )));
+            }
+        }
+
+        // --- A complete declaration (`Target::exactly`) is exhaustive: the
+        // plan must not leave undeclared tables live. (Coupled tables a pin
+        // unwinds are naturally absent; this catches the rest.)
+        if target.complete {
+            let mut extras: Vec<(&String, &String)> = sim
+                .iter()
+                .filter(|(table, _)| !target.pins().iter().any(|p| p.table == table.as_str()))
+                .collect();
+            extras.sort();
+            if let Some((table, version)) = extras.first() {
+                return Err(MigrateError::new(format!(
+                    "declared state is incomplete: the plan would leave `{table}` live at \
+                     `{version}`, which the declaration does not include — declare it, or use \
+                     Target::heads() with pins for a partial hold"
+                )));
+            }
+        }
+
+        Ok(SyncPlan { downs, ups, frontier: sim })
+    }
+
+    /// Execute a plan from [`Runner::plan_sync`]: advisory lock, downs in
+    /// reverse log order, then ups in derived order — each step one
+    /// transaction, all re-validated against the live frontier (a stale plan
+    /// fails, never corrupts).
+    pub fn run_sync(
+        &mut self,
+        graph: &MigrationGraph,
+        plan: &SyncPlan,
+    ) -> Result<SyncReport, MigrateError> {
+        self.locked(|runner| {
+            for warning in runner.check_drift(graph)? {
+                eprintln!("typemigrate warning: {warning}");
+            }
+            runner.ensure_ledger()?;
+            let run_id = runner.next_run_id()?;
+            let mut frontier = runner.frontier()?;
+            let mut report = SyncReport::default();
+
+            for entry in &plan.downs {
+                let step = &graph.steps()[entry.step];
+                for t in &step.targets {
+                    if frontier.get(t.table).map(String::as_str) != Some(t.version) {
+                        return Err(MigrateError::new(format!(
+                            "database state changed since the plan was made: expected `{}` at \
+                             version `{}`",
+                            t.table, t.version
+                        )));
+                    }
+                }
+                runner.run_step_down(graph, step, run_id)?;
+                for created in &step.creates {
+                    frontier.remove(*created);
+                }
+                for source in &step.sources {
+                    frontier.insert(source.table.to_string(), source.version.to_string());
+                }
+                report.reverted += 1;
+            }
+
+            runner.ensure_roots(graph, &mut frontier)?;
+            for planned in &plan.ups {
+                let step = &graph.steps()[planned.step];
+                let pending = step
+                    .sources
+                    .iter()
+                    .all(|s| frontier.get(s.table).map(String::as_str) == Some(s.version));
+                if !pending {
+                    return Err(MigrateError::new(format!(
+                        "database state changed since the plan was made: step [{}] is no longer \
+                         pending",
+                        step_label(&step.sources)
+                    )));
+                }
+                runner.run_step_up(graph, step, run_id)?;
+                for dropped in &step.drops {
+                    frontier.remove(*dropped);
+                }
+                for target in &step.targets {
+                    frontier.insert(target.table.to_string(), target.version.to_string());
+                }
+                report.applied += 1;
+            }
+            Ok(report)
+        })
+    }
+
+    /// Latest-`up` log rows (step id, seq, run id), most recent first.
+    fn applied_up_rows(&mut self) -> Result<Vec<(String, i64, i64)>, MigrateError> {
         let rows = self.client.query(
             &format!(
                 "SELECT DISTINCT ON (step_id) step_id, seq, direction, run_id \
@@ -221,159 +486,8 @@ impl<'a> Runner<'a> {
             .filter(|r| r.get::<_, String>("direction") == "up")
             .map(|r| (r.get("step_id"), r.get("seq"), r.get("run_id")))
             .collect();
-        applied.sort_by_key(|(_, seq, _)| std::cmp::Reverse(*seq)); // reverse log order
-        let applied_seq: HashMap<&str, i64> =
-            applied.iter().map(|(id, seq, _)| (id.as_str(), *seq)).collect();
-        let step_of_id: HashMap<&str, usize> =
-            steps.iter().enumerate().map(|(i, s)| (s.id.0.as_str(), i)).collect();
-
-        let resolve = |id: &str| -> Result<usize, MigrateError> {
-            step_of_id.get(id).copied().ok_or_else(|| {
-                MigrateError::new(format!(
-                    "step `{id}` is applied in the log but does not exist in the current graph"
-                ))
-            })
-        };
-
-        // --- Selection.
-        let mut selected: Vec<usize> = Vec::new();
-        match to {
-            DownTo::Steps(n) => {
-                if n > applied.len() {
-                    return Err(MigrateError::new(format!(
-                        "cannot walk down {n} steps: only {} currently applied",
-                        applied.len()
-                    )));
-                }
-                for (id, _, _) in applied.iter().take(n) {
-                    selected.push(resolve(id)?);
-                }
-            }
-            DownTo::LastRun => {
-                let Some(last_run) = applied.iter().map(|(_, _, run)| *run).max() else {
-                    return Err(MigrateError::new("no applied steps to revert"));
-                };
-                for (id, _, run) in &applied {
-                    if *run == last_run {
-                        selected.push(resolve(id)?);
-                    }
-                }
-            }
-            DownTo::Table { table, version } => {
-                let frontier = self.frontier()?;
-                let mut selected_set: HashSet<usize> = HashSet::new();
-                let mut current = frontier
-                    .get(table)
-                    .ok_or_else(|| {
-                        MigrateError::new(format!("table `{table}` has no frontier entry"))
-                    })?
-                    .clone();
-                while current != version {
-                    let producer = steps
-                        .iter()
-                        .position(|s| {
-                            s.targets.iter().any(|t| t.table == table && t.version == current)
-                        })
-                        .ok_or_else(|| {
-                            MigrateError::new(format!(
-                                "no step in the graph produces `{table}` at version `{current}` \
-                                 — cannot walk back to `{version}`"
-                            ))
-                        })?;
-                    // Everything that consumed this step's outputs unwinds
-                    // first (dependency closure over applied steps).
-                    let mut stack = vec![producer];
-                    while let Some(si) = stack.pop() {
-                        if selected_set.contains(&si) {
-                            continue;
-                        }
-                        let deps: Vec<usize> = steps[si]
-                            .targets
-                            .iter()
-                            .filter_map(|t| {
-                                steps.iter().position(|s2| {
-                                    s2.sources.iter().any(|src| src.version == t.version)
-                                        && applied_seq.contains_key(s2.id.0.as_str())
-                                })
-                            })
-                            .filter(|sj| !selected_set.contains(sj))
-                            .collect();
-                        if deps.is_empty() {
-                            selected_set.insert(si);
-                            selected.push(si);
-                        } else {
-                            stack.push(si);
-                            stack.extend(deps);
-                        }
-                    }
-                    current = match steps[producer].sources.iter().find(|s| s.table == table) {
-                        Some(source) => source.version.to_string(),
-                        None => {
-                            return Err(MigrateError::new(format!(
-                                "step [{}] created `{table}`; there is no version `{version}` \
-                                 below it to walk back to",
-                                step_label(&steps[producer].sources)
-                            )));
-                        }
-                    };
-                }
-            }
-        }
-
-        // --- Assemble, then validate uniformly.
-        let mut entries: Vec<PlannedDown> = selected
-            .into_iter()
-            .map(|si| {
-                let step = &steps[si];
-                let seq =
-                    *applied_seq.get(step.id.0.as_str()).ok_or_else(|| {
-                        MigrateError::new(format!(
-                            "step [{}] is not currently applied",
-                            step_label(&step.sources)
-                        ))
-                    })?;
-                if !step.reversible {
-                    return Err(MigrateError::new(format!(
-                        "step [{}] cannot be walked down: it has no (full) reverse coverage",
-                        step_label(&step.sources)
-                    )));
-                }
-                Ok(PlannedDown {
-                    step: si,
-                    step_id: step.id.clone(),
-                    seq,
-                    reverts: step.targets.clone(),
-                    restores: step.sources.clone(),
-                })
-            })
-            .collect::<Result<_, MigrateError>>()?;
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.seq));
-
-        // Simulate the unwind against the live frontier: catches selections
-        // that aren't dependency-closed, whatever the selector.
-        let mut sim = self.frontier()?;
-        for entry in &entries {
-            let step = &steps[entry.step];
-            for t in &step.targets {
-                if sim.get(t.table).map(String::as_str) != Some(t.version) {
-                    return Err(MigrateError::new(format!(
-                        "plan is not dependency-closed (or state changed): expected `{}` at \
-                         version `{}` when unwinding step [{}]",
-                        t.table,
-                        t.version,
-                        step_label(&step.sources)
-                    )));
-                }
-            }
-            for created in &step.creates {
-                sim.remove(*created);
-            }
-            for source in &step.sources {
-                sim.insert(source.table.to_string(), source.version.to_string());
-            }
-        }
-
-        Ok(DownPlan { entries })
+        applied.sort_by_key(|(_, seq, _)| std::cmp::Reverse(*seq));
+        Ok(applied)
     }
 
     /// Execute a plan from [`Runner::plan_down`]: advisory lock, then each
@@ -419,6 +533,44 @@ impl<'a> Runner<'a> {
             reverted += 1;
         }
         Ok(reverted)
+    }
+
+    /// Genesis: roots whose physical table has no frontier entry yet are
+    /// created empty, at the start of history. Root DDL comes from the
+    /// source side of an outgoing edge (roots are never edge targets).
+    /// Idempotent.
+    fn ensure_roots(
+        &mut self,
+        graph: &MigrationGraph,
+        frontier: &mut HashMap<String, String>,
+    ) -> Result<(), MigrateError> {
+        for root in graph.roots() {
+            if frontier.contains_key(root.table) {
+                continue;
+            }
+            let schema = graph
+                .edges()
+                .iter()
+                .find_map(|e| {
+                    e.from
+                        .iter()
+                        .position(|f| f.version == root.version)
+                        .map(|i| (e.from_schemas[i])())
+                })
+                .expect("a root always has an outgoing edge");
+            let mut txn = self.client.transaction()?;
+            txn.execute(&schema.create_sql(None), &[])?;
+            txn.execute(
+                &format!(
+                    "INSERT INTO {}_frontier (table_name, version) VALUES ($1, $2)",
+                    self.ledger_prefix
+                ),
+                &[&root.table, &root.version],
+            )?;
+            txn.commit()?;
+            frontier.insert(root.table.to_string(), root.version.to_string());
+        }
+        Ok(())
     }
 
     pub fn ensure_ledger(&mut self) -> Result<(), MigrateError> {
@@ -637,6 +789,108 @@ fn combined_code_hash(graph: &MigrationGraph, edge_indices: &[usize]) -> String 
 
 fn step_label(sources: &[TableRef]) -> String {
     sources.iter().map(|s| s.version).collect::<Vec<_>>().join("+")
+}
+
+/// Add `producer` and everything that consumed its outputs (transitively,
+/// over currently-applied steps) to the selection — dependents first.
+fn extend_down_closure(
+    steps: &[Step],
+    applied_seq: &HashMap<&str, i64>,
+    selected: &mut Vec<usize>,
+    selected_set: &mut HashSet<usize>,
+    producer: usize,
+) {
+    let mut stack = vec![producer];
+    while let Some(si) = stack.pop() {
+        if selected_set.contains(&si) {
+            continue;
+        }
+        let deps: Vec<usize> = steps[si]
+            .targets
+            .iter()
+            .filter_map(|t| {
+                steps.iter().position(|s2| {
+                    s2.sources.iter().any(|src| src.version == t.version)
+                        && applied_seq.contains_key(s2.id.0.as_str())
+                })
+            })
+            .filter(|sj| !selected_set.contains(sj))
+            .collect();
+        if deps.is_empty() {
+            selected_set.insert(si);
+            selected.push(si);
+        } else {
+            stack.push(si);
+            stack.extend(deps);
+        }
+    }
+}
+
+/// Turn selected step indices into validated down entries: each must be
+/// currently applied and reversible. Sorted into reverse log order.
+fn assemble_down_entries(
+    steps: &[Step],
+    applied_seq: &HashMap<&str, i64>,
+    selected: Vec<usize>,
+) -> Result<Vec<PlannedDown>, MigrateError> {
+    let mut entries: Vec<PlannedDown> = selected
+        .into_iter()
+        .map(|si| {
+            let step = &steps[si];
+            let seq = *applied_seq.get(step.id.0.as_str()).ok_or_else(|| {
+                MigrateError::new(format!(
+                    "step [{}] is not currently applied",
+                    step_label(&step.sources)
+                ))
+            })?;
+            if !step.reversible {
+                return Err(MigrateError::new(format!(
+                    "step [{}] cannot be walked down: it has no (full) reverse coverage",
+                    step_label(&step.sources)
+                )));
+            }
+            Ok(PlannedDown {
+                step: si,
+                step_id: step.id.clone(),
+                seq,
+                reverts: step.targets.clone(),
+                restores: step.sources.clone(),
+            })
+        })
+        .collect::<Result<_, MigrateError>>()?;
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.seq));
+    Ok(entries)
+}
+
+/// Simulate the unwind against the live frontier — catches selections that
+/// aren't dependency-closed, whatever produced them — and return the
+/// post-down state.
+fn simulate_downs(
+    mut sim: HashMap<String, String>,
+    steps: &[Step],
+    entries: &[PlannedDown],
+) -> Result<HashMap<String, String>, MigrateError> {
+    for entry in entries {
+        let step = &steps[entry.step];
+        for t in &step.targets {
+            if sim.get(t.table).map(String::as_str) != Some(t.version) {
+                return Err(MigrateError::new(format!(
+                    "plan is not dependency-closed (or state changed): expected `{}` at \
+                     version `{}` when unwinding step [{}]",
+                    t.table,
+                    t.version,
+                    step_label(&step.sources)
+                )));
+            }
+        }
+        for created in &step.creates {
+            sim.remove(*created);
+        }
+        for source in &step.sources {
+            sim.insert(source.table.to_string(), source.version.to_string());
+        }
+    }
+    Ok(sim)
 }
 
 fn edges_json(graph: &MigrationGraph, edge_indices: &[usize]) -> String {

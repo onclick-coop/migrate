@@ -20,8 +20,9 @@
 //! - Violate the generation witness: write a `#[migration] impl Migrate for
 //!   UserV2 { type From = UserV3; ... }` — `cargo build` itself fails
 //!   ("generation witness violated"). Version-level cycles cannot compile.
-//! - Write a `MigrateDown` (V3 -> V2), then use the plan_down block at the
-//!   bottom of `main` to walk down and re-up.
+//! - Write a `MigrateDown` (V3 -> V2), then use the plan_sync block at the
+//!   bottom of `main`: pin `UserV2`, watch the plan show what unwinds, run
+//!   it, then sync back to heads.
 //! - A split/fan-in with `Grouped`: give books a `pages` table and fold a
 //!   page count back in (`type On = Eq<books_v2::id, pages_v3::book_id>` —
 //!   note the new table's generation must exceed its parent's, e.g.
@@ -204,6 +205,15 @@ fn main() {
     // uses — must be exactly the graph's heads. Catches "migrated but not
     // yet declared": try moving the User alias back to UserV2 and re-run.
     // In a real project this line lives in a unit test.
+    //
+    // (There is also a cargo-check-time version, `const_frontier!` — but it
+    // is for MANIFEST-style projects, where the migration list is already
+    // hand-kept and is the single source. This playground is REGISTRY-style
+    // (#[migration] + from_registry), which const eval cannot see; adding
+    // the macro here would mean a duplicate list that can drift from the
+    // real graph. Right check for the style: runtime, against the actual
+    // registry. All of these checks are optional assertions — the frontier
+    // itself is always derived from the graph, declared or not.)
     graph.check_frontier::<(User, Book)>().expect("frontier config is out of date");
 
     let applied = Runner::new(&mut client).up(&graph).unwrap();
@@ -224,9 +234,16 @@ fn main() {
     println!("app report:");
     app::report(&mut client).unwrap();
 
-    // To play with downs once you've written a MigrateDown impl:
+    // To play with rollback once you've written a MigrateDown impl: declare
+    // the state you want and run the plan. Two spellings:
+    //   Target::heads().pin::<migrations::UserV2>()  — partial hold
+    //   Target::exactly::<(User, Book)>()            — the frontier config
+    //     itself as the target (an old commit's aliases = its era's state)
     //
-    // let plan = Runner::new(&mut client).plan_down(&graph, DownTo::Steps(1)).unwrap();
-    // println!("down plan: {plan:#?}");
-    // Runner::new(&mut client).run_down(&graph, &plan).unwrap();
+    // use typemigrate::Target;
+    // let plan = Runner::new(&mut client)
+    //     .plan_sync(&graph, &Target::heads().pin::<migrations::UserV2>())
+    //     .unwrap();
+    // println!("sync plan: {plan:#?}");
+    // Runner::new(&mut client).run_sync(&graph, &plan).unwrap();
 }

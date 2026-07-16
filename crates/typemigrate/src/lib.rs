@@ -38,7 +38,9 @@ pub use graph::{GraphError, MigrationGraph, Step, StepId};
 pub use migrate::{Migrate, MigrateDown};
 pub use row::{FromRow, ToRow};
 pub use rows::IntoRows;
-pub use runner::{DownPlan, DownTo, PlannedDown, Runner};
+pub use runner::{
+    DownPlan, DownTo, PlannedDown, PlannedUp, Runner, SyncPlan, SyncReport, Target,
+};
 pub use source::{Grouped, Source, TableRef, table_ref};
 pub use table::{
     AsSqlKind, ColumnDef, Generation, Json, Keyed, Origin, Produced, Root, Schema, SqlKind, Table,

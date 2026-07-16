@@ -100,9 +100,7 @@ impl Table for UserV1 {
 impl Source for UserV1 {
     const MIN_GENERATION: u32 = UserV1::GENERATION;
     const MAX_GENERATION: u32 = UserV1::GENERATION;
-    fn tables() -> Vec<TableRef> {
-        vec![table_ref::<UserV1>()]
-    }
+    const TABLES: &'static [TableRef] = &[table_ref::<UserV1>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![UserV1::schema]
     }
@@ -127,9 +125,7 @@ impl Table for UserV2 {
 impl Source for UserV2 {
     const MIN_GENERATION: u32 = UserV2::GENERATION;
     const MAX_GENERATION: u32 = UserV2::GENERATION;
-    fn tables() -> Vec<TableRef> {
-        vec![table_ref::<UserV2>()]
-    }
+    const TABLES: &'static [TableRef] = &[table_ref::<UserV2>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![UserV2::schema]
     }
@@ -153,9 +149,7 @@ impl Table for UserV3 {
 impl Source for UserV3 {
     const MIN_GENERATION: u32 = UserV3::GENERATION;
     const MAX_GENERATION: u32 = UserV3::GENERATION;
-    fn tables() -> Vec<TableRef> {
-        vec![table_ref::<UserV3>()]
-    }
+    const TABLES: &'static [TableRef] = &[table_ref::<UserV3>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![UserV3::schema]
     }
@@ -180,9 +174,7 @@ impl Table for Address {
 impl Source for Address {
     const MIN_GENERATION: u32 = Address::GENERATION;
     const MAX_GENERATION: u32 = Address::GENERATION;
-    fn tables() -> Vec<TableRef> {
-        vec![table_ref::<Address>()]
-    }
+    const TABLES: &'static [TableRef] = &[table_ref::<Address>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![Address::schema]
     }
@@ -218,9 +210,7 @@ impl Table for UserV4 {
 impl Source for UserV4 {
     const MIN_GENERATION: u32 = UserV4::GENERATION;
     const MAX_GENERATION: u32 = UserV4::GENERATION;
-    fn tables() -> Vec<TableRef> {
-        vec![table_ref::<UserV4>()]
-    }
+    const TABLES: &'static [TableRef] = &[table_ref::<UserV4>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![UserV4::schema]
     }
@@ -288,8 +278,9 @@ impl Migrate for Address {
             .filter(|line| !line.trim().is_empty())
             .enumerate()
             .map(|(idx, line)| Address {
-                // PK generation for fan-out rows is the one still-open v1
-                // decision (PLAN.md); deterministic placeholder for now.
+                // Ids are ordinary fields: the migration supplies them, and
+                // the scheme is the developer's choice (here: a simple
+                // deterministic one adequate for this example).
                 id: Id(row.id.0 * 10 + idx as i64),
                 user_id: row.id,
                 line: line.to_string(),
@@ -336,6 +327,24 @@ impl Migrate for UserV4 {
             Grouped::Orphans(_) => None, // rogue addresses: drop, explicitly
         }
     }
+}
+
+// The frontier tie at const time: with the manifest's forward list, the
+// declared heads are checked during cargo check — before any test runs.
+typemigrate::const_frontier! {
+    up: [UserV2, UserV3, Address],
+    frontier: [UserV3, Address],
+}
+
+// Gateway aliases resolve through the macro too: declaring the frontier in
+// the app's own vocabulary means the const assertion and the app's types
+// cannot drift apart — the full app-schemas-match-migrated-state invariant,
+// checked at cargo check.
+use self::Address as CurrentAddress;
+use self::UserV3 as CurrentUser;
+typemigrate::const_frontier! {
+    up: [UserV2, UserV3, Address],
+    frontier: [CurrentUser, CurrentAddress],
 }
 
 // ---------------------------------------------------------------------------
@@ -685,12 +694,13 @@ fn code_hash_drift_against_postgres() {
     assert_eq!(typemigrate::Runner::new(&mut client).up(&graph).unwrap(), 0);
 }
 
-/// The down/re-up loop: revert the split step (plan shows addresses dragged
-/// along), verify the rejoin, apply it again — `up S, down S, up S` in the
-/// log with a stable step identity. Plus the selector edge cases.
+/// The sync loop: pin users back to V2 (the plan shows addresses dragged
+/// along and the projected end state), verify the rejoin, then sync to heads
+/// to re-apply — `up S, down S, up S` in the log with a stable step
+/// identity. Plus the pin edge cases.
 #[test]
 fn down_and_reapply_against_postgres() {
-    use typemigrate::{DownTo, Runner};
+    use typemigrate::{DownTo, Runner, Target};
 
     let Some(mut client) = connect_and_reset("tm_down") else { return };
     adopt_users_at_v1(&mut client);
@@ -702,15 +712,23 @@ fn down_and_reapply_against_postgres() {
     .unwrap();
     assert_eq!(Runner::new(&mut client).up(&graph).unwrap(), 2);
 
-    // Plan one step down: the split unwinds BOTH users and addresses (one
-    // atomic step), restoring UserV2 — visible before execution.
+    // Pin users at V2: the split unwinds BOTH users and addresses (one
+    // atomic step) — the drag-along and the projected frontier (addresses
+    // absent) are visible before execution.
     {
         let mut runner = Runner::new(&mut client);
-        let plan = runner.plan_down(&graph, DownTo::Steps(1)).unwrap();
-        assert_eq!(plan.entries.len(), 1);
-        assert_eq!(plan.entries[0].reverts.len(), 2);
-        assert_eq!(plan.entries[0].restores, vec![table_ref::<UserV2>()]);
-        assert_eq!(runner.run_down(&graph, &plan).unwrap(), 1);
+        let plan = runner.plan_sync(&graph, &Target::heads().pin::<UserV2>()).unwrap();
+        assert_eq!(plan.downs.len(), 1);
+        assert!(plan.ups.is_empty());
+        assert_eq!(plan.downs[0].reverts.len(), 2);
+        assert_eq!(plan.downs[0].restores, vec![table_ref::<UserV2>()]);
+        assert_eq!(
+            plan.frontier,
+            std::collections::HashMap::from([("users".to_string(), "UserV2".to_string())]),
+            "projection shows addresses gone"
+        );
+        let report = runner.run_sync(&graph, &plan).unwrap();
+        assert_eq!((report.reverted, report.applied), (1, 0));
     }
 
     // users is back at V2: address column rejoined from the fan-out rows.
@@ -750,9 +768,19 @@ fn down_and_reapply_against_postgres() {
         .collect();
     assert_eq!(log, vec!["up", "up", "down"]);
 
-    // Re-apply: same step, same identity (code_hash is not identity), so the
-    // dev loop "down, fix the code, up" leaves a clean linear history.
-    assert_eq!(Runner::new(&mut client).up(&graph).unwrap(), 1);
+    // Re-apply by syncing to heads (no pins): same step, same identity
+    // (code_hash is not identity), so the dev loop "pin back, fix the code,
+    // sync to heads" leaves a clean linear history.
+    {
+        let mut runner = Runner::new(&mut client);
+        let plan = runner.plan_sync(&graph, &Target::heads()).unwrap();
+        assert!(plan.downs.is_empty());
+        assert_eq!(plan.ups.len(), 1);
+        assert_eq!(plan.ups[0].sources, vec![table_ref::<UserV2>()]);
+        let report = runner.run_sync(&graph, &plan).unwrap();
+        assert_eq!((report.reverted, report.applied), (0, 1));
+    }
+    assert_eq!(Runner::new(&mut client).up(&graph).unwrap(), 0);
     let count: i64 =
         client.query_one("SELECT count(*) FROM addresses", &[]).unwrap().get(0);
     assert_eq!(count, 3);
@@ -766,24 +794,42 @@ fn down_and_reapply_against_postgres() {
     assert_eq!(step_ids[1], step_ids[2], "down mirrors the same step id");
     assert_eq!(step_ids[1], step_ids[3], "re-applied step keeps its identity");
 
-    // Selector edge cases.
+    // Pin edge cases.
     let mut runner = Runner::new(&mut client);
-    // Table selector resolves the chain walk to the same single step.
-    let plan =
-        runner.plan_down(&graph, DownTo::Table { table: "users", version: "UserV2" }).unwrap();
-    assert_eq!(plan.entries.len(), 1);
-    // LastRun = the re-applied split.
+    // History-addressed revert survives: LastRun = the re-applied split.
     let plan = runner.plan_down(&graph, DownTo::LastRun).unwrap();
     assert_eq!(plan.entries.len(), 1);
-    // Walking to V1 needs the V1->V2 step, which has no down: refused, named.
-    let err = runner
-        .plan_down(&graph, DownTo::Table { table: "users", version: "UserV1" })
-        .unwrap_err();
+    // Pinning at the current state is a no-op plan.
+    let plan = runner.plan_sync(&graph, &Target::heads().pin::<UserV3>()).unwrap();
+    assert!(plan.is_empty());
+    // Pinning to V1 needs the V1->V2 step reverted, which has no down:
+    // refused, named.
+    let err = runner.plan_sync(&graph, &Target::heads().pin::<UserV1>()).unwrap_err();
     assert!(err.message().contains("UserV1"), "{err}");
     assert!(err.message().contains("reverse coverage"), "{err}");
-    // More steps than history holds: refused.
-    let err = runner.plan_down(&graph, DownTo::Steps(5)).unwrap_err();
-    assert!(err.message().contains("only 2"), "{err}");
+    // Pinning one table twice is contradictory.
+    let err = runner
+        .plan_sync(&graph, &Target::heads().pin::<UserV2>().pin::<UserV3>())
+        .unwrap_err();
+    assert!(err.message().contains("pinned more than once"), "{err}");
+
+    // The frontier config's tuple drives sync directly (its third hat):
+    // exactly the current declared state is a no-op plan...
+    let plan = runner.plan_sync(&graph, &Target::exactly::<(UserV3, Address)>()).unwrap();
+    assert!(plan.is_empty());
+    // ...an old commit's declared state is a rollback — complete even
+    // though addresses goes unmentioned, because unwinding removes it.
+    let plan = runner.plan_sync(&graph, &Target::exactly::<(UserV2,)>()).unwrap();
+    assert_eq!(plan.downs.len(), 1);
+    assert_eq!(
+        plan.frontier,
+        std::collections::HashMap::from([("users".to_string(), "UserV2".to_string())])
+    );
+    // ...and a declaration that misses a live table is caught, not silently
+    // partial.
+    let err = runner.plan_sync(&graph, &Target::exactly::<(UserV3,)>()).unwrap_err();
+    assert!(err.message().contains("`addresses`"), "{err}");
+    assert!(err.message().contains("does not include"), "{err}");
 }
 
 #[test]

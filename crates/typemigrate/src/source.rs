@@ -10,7 +10,7 @@ pub struct TableRef {
     pub version: &'static str,
 }
 
-pub fn table_ref<T: Table>() -> TableRef {
+pub const fn table_ref<T: Table>() -> TableRef {
     TableRef { table: T::NAME, version: T::VERSION_ID }
 }
 
@@ -25,8 +25,13 @@ pub trait Source {
     /// Largest [`Table::GENERATION`] among this source's tables. The
     /// generation witness asserts a forward migration's target is above it.
     const MAX_GENERATION: u32;
+    /// This source's tables, as a const — usable in const evaluation (the
+    /// `const_frontier!` check) as well as at runtime via [`Source::tables`].
+    const TABLES: &'static [TableRef];
 
-    fn tables() -> Vec<TableRef>;
+    fn tables() -> Vec<TableRef> {
+        Self::TABLES.to_vec()
+    }
     /// Schema constructor per table, parallel to [`Source::tables`]. Needed
     /// because genesis roots are never edge *targets*, so this is the only
     /// path by which the runner can learn a root's DDL.
@@ -60,10 +65,8 @@ impl<A: Table, B: Table> Source for Grouped<A, B> {
         if A::GENERATION < B::GENERATION { A::GENERATION } else { B::GENERATION };
     const MAX_GENERATION: u32 =
         if A::GENERATION > B::GENERATION { A::GENERATION } else { B::GENERATION };
+    const TABLES: &'static [TableRef] = &[table_ref::<A>(), table_ref::<B>()];
 
-    fn tables() -> Vec<TableRef> {
-        vec![table_ref::<A>(), table_ref::<B>()]
-    }
     fn schemas() -> Vec<fn() -> Schema> {
         vec![A::schema, B::schema]
     }

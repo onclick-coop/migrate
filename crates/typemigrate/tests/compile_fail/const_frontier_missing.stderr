@@ -1,0 +1,22 @@
+error[E0080]: evaluation panicked: a migration head is missing from the declared frontier
+  --> tests/compile_fail/const_frontier_missing.rs:42:1
+   |
+42 | / const_frontier! {
+43 | |     up: [ExtraV1],
+44 | |     frontier: [], // ExtraV1 is a head and goes undeclared
+45 | | }
+   | |_^ evaluation of `_` failed inside this call
+   |
+note: inside `check_frontier_const`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/frontier.rs
+   |
+   | /             assert!(
+   | |                 among(edge_targets[t].version, declared),
+   | |                 "a migration head is missing from the declared frontier"
+   | |             );
+   | |_____________- in this macro invocation
