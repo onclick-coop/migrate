@@ -9,7 +9,7 @@ use crate::rows::IntoRows;
 use crate::source::{Source, TableRef, table_ref};
 use crate::table::{Schema, Table};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EdgeColor {
     Forward,
     Reverse,
@@ -44,6 +44,15 @@ pub struct MigrationEdge {
     /// Target schema, for deriving `CREATE TABLE <name>__next`.
     pub schema: fn() -> Schema,
     pub run: RunFn,
+    /// Full Rust path of the destination type (`core::any::type_name`).
+    /// Diagnostic identity: lets version-id collisions name both culprit
+    /// types, and lets identical re-registrations dedup silently.
+    pub type_name: &'static str,
+    /// Hash of the impl's tokens, stamped by `#[migration]` at expansion
+    /// (empty for manifest/hand-built edges — drift detection off). NOT
+    /// part of step identity: a changed hash after application is a drift
+    /// *warning*, never a re-run.
+    pub code_hash: &'static str,
 }
 
 impl MigrationEdge {
@@ -69,6 +78,8 @@ impl MigrationEdge {
             color: EdgeColor::Forward,
             schema: M::schema,
             run: run_edge::<M, ForwardBody>,
+            type_name: core::any::type_name::<M>(),
+            code_hash: "",
         }
     }
 
@@ -91,6 +102,8 @@ impl MigrationEdge {
             color: EdgeColor::Reverse,
             schema: M::schema,
             run: run_edge::<M, ReverseBody>,
+            type_name: core::any::type_name::<M>(),
+            code_hash: "",
         }
     }
 }

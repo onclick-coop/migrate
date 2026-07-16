@@ -40,6 +40,11 @@ impl Migrate for WidgetV2 {
     }
 }
 
+// Doubled attribute: both expansions submit, and the identical edges dedup
+// at graph construction — the assertions below still see exactly 2 edges.
+// (A doubled attribute on a *Migrate* impl is a compile error instead: its
+// Generation impl would be emitted twice.)
+#[migration]
 #[migration]
 impl MigrateDown for WidgetV1 {
     type From = WidgetV2;
@@ -66,6 +71,9 @@ fn impls_self_register_with_type_derived_color() {
     // (max(From) + 1) — no number was written for it anywhere.
     assert_eq!(WidgetV1::GENERATION, 1);
     assert_eq!(WidgetV2::GENERATION, 2);
+
+    // #[migration] stamps a token hash on every edge (drift detection).
+    assert!(graph.edges().iter().all(|e| e.code_hash.len() == 16), "hex fnv-1a 64");
 
     // Full derivation runs on the collected edges.
     assert_eq!(graph.steps().len(), 1);

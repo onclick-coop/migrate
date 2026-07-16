@@ -82,8 +82,51 @@ impl<'a> Runner<'a> {
     /// (steps whose sources all sit on the current frontier) in derived
     /// order. Fresh DB = empty frontier = replay everything from the roots.
     /// Returns the number of steps applied.
+    ///
+    /// Code drift ([`Runner::check_drift`]) is reported to stderr before
+    /// anything runs — edited history is warned about, never re-run.
     pub fn up(&mut self, graph: &MigrationGraph) -> Result<usize, MigrateError> {
-        self.locked(|runner| runner.up_locked(graph))
+        self.locked(|runner| {
+            for warning in runner.check_drift(graph)? {
+                eprintln!("typemigrate warning: {warning}");
+            }
+            runner.up_locked(graph)
+        })
+    }
+
+    /// Compare each currently-applied step's logged code hash against this
+    /// graph's. A mismatch means a migration body was edited *after* it ran
+    /// — surfaced as a warning, never a re-run (the hash is deliberately not
+    /// part of step identity). Steps without hashes (manifest or hand-built
+    /// edges, or pre-hash history) are exempt.
+    pub fn check_drift(&mut self, graph: &MigrationGraph) -> Result<Vec<String>, MigrateError> {
+        self.ensure_ledger()?;
+        let rows = self.client.query(
+            &format!(
+                "SELECT DISTINCT ON (step_id) step_id, direction, code_hash \
+                 FROM {}_log ORDER BY step_id, seq DESC",
+                self.ledger_prefix
+            ),
+            &[],
+        )?;
+        let applied: HashMap<String, String> = rows
+            .iter()
+            .filter(|r| r.get::<_, String>("direction") == "up")
+            .map(|r| (r.get("step_id"), r.get("code_hash")))
+            .collect();
+        let mut warnings = Vec::new();
+        for step in graph.steps() {
+            let Some(logged) = applied.get(&step.id.0) else { continue };
+            let current = combined_code_hash(graph, &step.edges);
+            if !logged.is_empty() && !current.is_empty() && *logged != current {
+                warnings.push(format!(
+                    "step [{}] was edited after it was applied (code hash changed); history \
+                     will NOT be re-run — write a new migration instead",
+                    step_label(&step.sources)
+                ));
+            }
+        }
+        Ok(warnings)
     }
 
     fn locked<T>(
@@ -468,15 +511,15 @@ impl<'a> Runner<'a> {
         // Ledger: append the log row and materialize the new frontier in the
         // same transaction, so neither can drift from the data.
         let edges_json = edges_json(graph, &step.edges);
+        let code_hash = combined_code_hash(graph, &step.edges);
         txn.execute(
             &format!(
                 "INSERT INTO {}_log (step_id, run_id, direction, edges, code_hash, status, \
                  started_at, finished_at) \
-                 VALUES ($1, $2, 'up', $3::text::jsonb, '', 'applied', now(), now())",
+                 VALUES ($1, $2, 'up', $3::text::jsonb, $4, 'applied', now(), now())",
                 self.ledger_prefix
             ),
-            // TODO(v1): code_hash is empty until body hashing lands.
-            &[&step.id.0, &run_id, &edges_json],
+            &[&step.id.0, &run_id, &edges_json, &code_hash],
         )?;
         for dropped in &step.drops {
             txn.execute(
@@ -547,14 +590,15 @@ impl<'a> Runner<'a> {
         }
 
         let edges_json = edges_json(graph, &step.reverse_edges);
+        let code_hash = combined_code_hash(graph, &step.reverse_edges);
         txn.execute(
             &format!(
                 "INSERT INTO {}_log (step_id, run_id, direction, edges, code_hash, status, \
                  started_at, finished_at) \
-                 VALUES ($1, $2, 'down', $3::text::jsonb, '', 'applied', now(), now())",
+                 VALUES ($1, $2, 'down', $3::text::jsonb, $4, 'applied', now(), now())",
                 self.ledger_prefix
             ),
-            &[&step.id.0, &run_id, &edges_json],
+            &[&step.id.0, &run_id, &edges_json, &code_hash],
         )?;
         for created in &step.creates {
             txn.execute(
@@ -576,6 +620,19 @@ impl<'a> Runner<'a> {
         txn.commit()?;
         Ok(())
     }
+}
+
+/// One code hash per step: the sorted, joined hashes of its edges (empty
+/// entries — manifest/hand-built edges — are skipped; all-empty steps yield
+/// "" and are exempt from drift detection).
+fn combined_code_hash(graph: &MigrationGraph, edge_indices: &[usize]) -> String {
+    let mut hashes: Vec<&str> = edge_indices
+        .iter()
+        .map(|&ei| graph.edges()[ei].code_hash)
+        .filter(|h| !h.is_empty())
+        .collect();
+    hashes.sort_unstable();
+    hashes.join("+")
 }
 
 fn step_label(sources: &[TableRef]) -> String {

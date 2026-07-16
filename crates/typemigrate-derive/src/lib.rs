@@ -426,12 +426,36 @@ fn expand_migration(
             ));
         }
     };
+    // Hash of the impl's tokens (formatting-insensitive: token streams
+    // stringify canonically, and comments aren't tokens). NOT identity —
+    // the ledger uses it only to warn about post-application edits.
+    let code_hash = {
+        use quote::ToTokens;
+        format!("{:016x}", fnv1a64(item.to_token_stream().to_string().as_bytes()))
+    };
+
     Ok(quote! {
         #witness
         ::typemigrate::inventory::submit! {
-            ::typemigrate::RegisteredEdge(
-                ::typemigrate::MigrationEdge::#constructor::<#self_ty>
-            )
+            ::typemigrate::RegisteredEdge({
+                fn build() -> ::typemigrate::MigrationEdge {
+                    let mut edge = ::typemigrate::MigrationEdge::#constructor::<#self_ty>();
+                    edge.code_hash = #code_hash;
+                    edge
+                }
+                build
+            })
         }
     })
+}
+
+/// FNV-1a 64 (same construction as the runtime ledger's step-id hash):
+/// stable across processes/platforms/releases, which persisted hashes need.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }

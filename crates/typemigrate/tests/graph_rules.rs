@@ -28,6 +28,10 @@ fn edge(color: EdgeColor, from: &[TableRef], to: TableRef) -> MigrationEdge {
         color,
         schema: schema_stub,
         run: run_stub,
+        // Distinct per (from, to) fixture edge, so the identical-edge dedup
+        // in MigrationGraph::new never collapses deliberate duplicates.
+        type_name: to.version,
+        code_hash: "",
     }
 }
 
@@ -173,7 +177,19 @@ fn rejects_multiple_producers_of_one_version() {
         fwd(&[t("legacy", "LegacyB")], t("users", "UserX")),
     ])
     .unwrap_err();
-    assert!(matches!(err, GraphError::DuplicateProducer { version: "UserX" }), "{err}");
+    assert!(matches!(err, GraphError::DuplicateProducer { version: "UserX", .. }), "{err}");
+}
+
+#[test]
+fn identical_edges_dedup_instead_of_erroring() {
+    // The same impl registered twice (doubled attribute, repeated manifest
+    // entry) is one edge, not a duplicate-producer error.
+    let graph = MigrationGraph::new(vec![
+        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
+        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
+    ])
+    .unwrap();
+    assert_eq!(graph.edges().len(), 1);
 }
 
 #[test]

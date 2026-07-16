@@ -641,6 +641,50 @@ fn bulk_throughput_against_postgres() {
     assert_eq!(count, 100_000);
 }
 
+/// Code-hash drift: hashes flow into the log per step, and editing a
+/// migration after it ran is warned about — never re-run. Manifest edges
+/// carry no hashes by default, so this test stamps them by hand (standing in
+/// for what #[migration] does at expansion time).
+#[test]
+fn code_hash_drift_against_postgres() {
+    let Some(mut client) = connect_and_reset("tm_drift") else { return };
+    adopt_users_at_v1(&mut client);
+
+    let mut edges = migrations! {
+        up: [UserV2, UserV3, Address],
+        down: [UserV2],
+    };
+    for edge in &mut edges {
+        edge.code_hash = "cafebabecafebabe";
+    }
+    let graph = MigrationGraph::new(edges).unwrap();
+    assert_eq!(typemigrate::Runner::new(&mut client).up(&graph).unwrap(), 2);
+
+    // One combined hash per step: the split step has two edges.
+    let hashes: Vec<String> = client
+        .query("SELECT code_hash FROM _typemigrate_log ORDER BY seq", &[])
+        .unwrap()
+        .iter()
+        .map(|r| r.get("code_hash"))
+        .collect();
+    assert_eq!(hashes, vec!["cafebabecafebabe", "cafebabecafebabe+cafebabecafebabe"]);
+
+    // In-sync graph: no drift.
+    assert!(typemigrate::Runner::new(&mut client).check_drift(&graph).unwrap().is_empty());
+
+    // Simulate an edited body: the logged hash no longer matches.
+    client
+        .execute("UPDATE _typemigrate_log SET code_hash = 'stale' WHERE seq = 2", &[])
+        .unwrap();
+    let warnings = typemigrate::Runner::new(&mut client).check_drift(&graph).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("[UserV2]"), "{}", warnings[0]);
+    assert!(warnings[0].contains("NOT be re-run"), "{}", warnings[0]);
+
+    // Drift warns; it never re-applies: nothing is pending.
+    assert_eq!(typemigrate::Runner::new(&mut client).up(&graph).unwrap(), 0);
+}
+
 /// The down/re-up loop: revert the split step (plan shows addresses dragged
 /// along), verify the rejoin, apply it again — `up S, down S, up S` in the
 /// log with a stable step identity. Plus the selector edge cases.

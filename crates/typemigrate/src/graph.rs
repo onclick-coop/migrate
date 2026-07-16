@@ -8,7 +8,7 @@
 //! relative order of steps in disconnected components is intentionally
 //! unspecified — any linearization reaches the same frontier. See PLAN.md.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::edge::{EdgeColor, MigrationEdge};
@@ -61,8 +61,9 @@ pub enum GraphError {
     /// producers, but the graph's identity is the VERSION_ID *string*: two
     /// same-named structs in different modules are two types with one
     /// identity (fix with `#[version(id = "...")]`), and hand-built edge
-    /// lists bypass coherence entirely.
-    DuplicateProducer { version: &'static str },
+    /// lists bypass coherence entirely. (Identical re-registrations of the
+    /// SAME type are deduplicated before this check.)
+    DuplicateProducer { version: &'static str, first: &'static str, second: &'static str },
     /// A physical `NAME` is claimed at ambiguous chain positions: more than
     /// one version claiming `NAME` is a "chain head" (not produced by a step
     /// that consumes another claimant of `NAME`), so their relative order —
@@ -87,8 +88,16 @@ impl fmt::Display for GraphError {
             Self::DuplicateTargetInStep { step, table } => {
                 write!(f, "step [{step}]: two edges target table `{table}`")
             }
-            Self::DuplicateProducer { version } => {
-                write!(f, "version `{version}` is produced by more than one edge")
+            Self::DuplicateProducer { version, first, second } => {
+                if first == second {
+                    write!(f, "version `{version}` (type `{first}`) is registered more than once")
+                } else {
+                    write!(
+                        f,
+                        "version id `{version}` is claimed by two distinct types: `{first}` and \
+                         `{second}` — disambiguate one with #[version(id = \"...\")]"
+                    )
+                }
             }
             Self::AmbiguousNameClaim { table } => {
                 write!(f, "table `{table}` is claimed at ambiguous chain positions")
@@ -123,7 +132,22 @@ impl MigrationGraph {
     /// Build the graph from flat edge registrations: validates every rule and
     /// derives steps, ordering, DDL, and reversibility. Fails before the
     /// database is ever touched.
-    pub fn new(edges: Vec<MigrationEdge>) -> Result<Self, GraphError> {
+    ///
+    /// Identical re-registrations of one impl (e.g. a doubled `#[migration]`
+    /// attribute, or the same type listed twice in `migrations![]`) are the
+    /// same edge and dedup silently; only genuinely *distinct* producers of
+    /// one version are an error.
+    pub fn new(mut edges: Vec<MigrationEdge>) -> Result<Self, GraphError> {
+        let mut seen: HashSet<(&'static str, EdgeColor, Vec<&'static str>, &'static str)> =
+            HashSet::new();
+        edges.retain(|e| {
+            seen.insert((
+                e.type_name,
+                e.color,
+                e.from.iter().map(|f| f.version).collect(),
+                e.to.version,
+            ))
+        });
         let (steps, roots) = derive(&edges)?;
         Ok(Self { edges, steps, roots })
     }
@@ -226,13 +250,16 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
     // living in different steps, and the ambiguity rule counts claimants,
     // not producers). Reverse edges are covered separately by the per-step
     // coverage bookkeeping, since a version is consumed by exactly one step.
-    let mut produced: Vec<&'static str> = Vec::new();
+    let mut produced: HashMap<&'static str, &'static str> = HashMap::new();
     for &i in &forward {
         let version = edges[i].to.version;
-        if produced.contains(&version) {
-            return Err(GraphError::DuplicateProducer { version });
+        if let Some(first) = produced.insert(version, edges[i].type_name) {
+            return Err(GraphError::DuplicateProducer {
+                version,
+                first,
+                second: edges[i].type_name,
+            });
         }
-        produced.push(version);
     }
 
     // --- Step grouping: union-find over shared source versions. Edges
