@@ -34,7 +34,7 @@
 //! - If you write a down, run it BEFORE editing the struct it reads: the
 //!   binary needs the old shape to decode. It fails loudly if you forget.
 
-use typemigrate::{Entity, MigrationGraph, Runner, Table, postgres};
+use typemigrate::{Entity, MigrationGraph, PgRunner, Table, postgres};
 
 // Entities are version-independent and app-facing (they type the ids), so
 // they live OUTSIDE the history module.
@@ -160,17 +160,19 @@ pub(crate) use migrations::{BooksV2 as Book, UserV3 as User};
 // changed, this module stops compiling until it catches up.
 
 mod app {
-    use typemigrate::{FromRow, MigrateError, postgres};
+    use typemigrate::{FromRow, MigrateError, Postgres, postgres};
 
     use super::{Book, User};
 
     pub fn report(client: &mut postgres::Client) -> Result<(), MigrateError> {
+        // The backend is named at the decode site: the same struct decodes
+        // from any backend, so `from_row` alone is ambiguous by design.
         for row in &client.query("SELECT * FROM users ORDER BY id", &[])? {
-            let user = User::from_row(row)?;
+            let user = <User as FromRow<Postgres>>::from_row(row)?;
             println!("  {} (aka {})", user.display_name, user.name);
         }
         for row in &client.query("SELECT * FROM books ORDER BY id", &[])? {
-            let book = Book::from_row(row)?;
+            let book = <Book as FromRow<Postgres>>::from_row(row)?;
             println!("  book: {} by author {:?}", book.name, book.author);
         }
         Ok(())
@@ -204,7 +206,7 @@ fn main() {
                 &[],
             )
             .unwrap();
-        Runner::new(&mut client).ensure_ledger().unwrap();
+        PgRunner::new(&mut client).ensure_ledger().unwrap();
         client
             .execute(
                 "INSERT INTO _typemigrate_frontier (table_name, version) VALUES ('users', 'UserV1')",
@@ -239,18 +241,18 @@ fn main() {
         .check_frontier::<(User, Book)>()
         .expect("frontier config is out of date");
 
-    let applied = Runner::new(&mut client).up(&graph).unwrap();
+    let applied = PgRunner::new(&mut client).up(&graph).unwrap();
     println!("applied {applied} step(s)");
 
     // THE TIE, leg 2 (runtime): the database's live frontier must match the
     // declaration. In a real project this runs at app startup — it catches
     // an old binary pointed at a newer database before any query decodes
     // against the wrong shape.
-    Runner::new(&mut client)
+    PgRunner::new(&mut client)
         .check_frontier::<(User, Book)>()
         .expect("database frontier does not match this binary's declaration");
 
-    for (table, version) in Runner::new(&mut client).frontier().unwrap() {
+    for (table, version) in PgRunner::new(&mut client).frontier().unwrap() {
         println!("frontier: {table} @ {version}");
     }
 
@@ -264,9 +266,9 @@ fn main() {
     //     itself as the target (an old commit's aliases = its era's state)
     //
     // use typemigrate::Target;
-    // let plan = Runner::new(&mut client)
+    // let plan = PgRunner::new(&mut client)
     //     .plan_sync(&graph, &Target::heads().pin::<migrations::UserV2>())
     //     .unwrap();
     // println!("sync plan: {plan:#?}");
-    // Runner::new(&mut client).run_sync(&graph, &plan).unwrap();
+    // PgRunner::new(&mut client).run_sync(&graph, &plan).unwrap();
 }

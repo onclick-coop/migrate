@@ -1,122 +1,104 @@
-//! Streaming fetch machinery behind [`JoinSpec`](crate::JoinSpec): server-side
-//! cursors, chunked so reads interleave with shadow-table inserts on the one
-//! connection. Memory is O(chunk + one group), never O(table).
+//! Streaming fetch machinery behind [`Fetch`]: backend scans, chunked so
+//! reads interleave with shadow-table inserts inside the one step
+//! transaction. Memory is O(chunk + one group), never O(table).
 
 use std::collections::VecDeque;
 
-use crate::backend::pg::Postgres;
-use crate::edge::StepContext;
+use crate::backend::{Backend, ScanKey};
+use crate::column::{Column, Eq, JoinSpec, References, Unique};
 use crate::error::MigrateError;
 use crate::row::{FromColumn, FromRow};
-use crate::source::Grouped;
-use crate::table::{SqlKind, Table};
+use crate::source::{Grouped, GroupedFk};
+use crate::table::{Keyed, SqlKind, Table};
 
-const FETCH_CHUNK: usize = 1024;
 const GROUP_CHUNK: usize = 256;
 
-/// Open cursor over a single source table.
-pub struct SingleStream {
-    cursor: String,
+/// How a `Migrate::From` source is streamed out of a backend — the runtime
+/// half of a join declaration. [`JoinSpec`] (backend-free, bounded on
+/// `Migrate::On`) carries the compile-time evidence; `Fetch` carries the
+/// streaming. One blanket impl per join shape, generic over every backend
+/// via the scan primitives.
+pub trait Fetch<B: Backend, From>: JoinSpec<From> {
+    /// Client-side state of an open stream over `From`.
+    type Stream;
+    /// Open the stream; `tag` uniquifies scan names per edge.
+    fn open(cx: &mut B::Cx<'_>, tag: &str) -> Result<Self::Stream, MigrateError>;
+    /// Fetch the next batch of source units; empty means exhausted.
+    fn next_chunk(stream: &mut Self::Stream, cx: &mut B::Cx<'_>)
+    -> Result<Vec<From>, MigrateError>;
+    /// Close the stream's scans. Required before the swap where the backend
+    /// pins scanned tables (Postgres: an open cursor blocks `DROP TABLE`).
+    fn close(stream: Self::Stream, cx: &mut B::Cx<'_>) -> Result<(), MigrateError>;
 }
 
-impl SingleStream {
-    pub fn close(self, cx: &mut StepContext<'_, '_>) -> Result<(), MigrateError> {
-        cx.txn.execute(&format!("CLOSE \"{}\"", self.cursor), &[])?;
-        Ok(())
-    }
-}
-
-pub fn open_single<T: Table>(
-    cx: &mut StepContext<'_, '_>,
-    tag: &str,
-) -> Result<SingleStream, MigrateError> {
-    // A cursor inside the step's transaction reads one consistent snapshot
-    // and streams without OFFSET re-scans (subsumes keyset pagination).
-    cx.txn.execute(
-        &format!("DECLARE \"{tag}\" CURSOR FOR SELECT * FROM \"{}\"", T::NAME),
-        &[],
-    )?;
-    Ok(SingleStream {
-        cursor: tag.to_string(),
-    })
-}
-
-pub fn next_single<T: Table + FromRow<Postgres>>(
-    stream: &SingleStream,
-    cx: &mut StepContext<'_, '_>,
-) -> Result<Vec<T>, MigrateError> {
-    let rows = cx.txn.query(
-        &format!("FETCH FORWARD {FETCH_CHUNK} FROM \"{}\"", stream.cursor),
-        &[],
-    )?;
-    rows.iter().map(|row| T::from_row(row)).collect()
-}
-
-/// Client-side state of a streaming merge-join over two key-ordered cursors.
-/// The buffers hold at most one fetch chunk plus the group being assembled.
-pub struct GroupedStream<K, A, B> {
-    cursor_a: String,
-    cursor_b: String,
-    buf_a: VecDeque<(K, A)>,
-    buf_b: VecDeque<(K, B)>,
-    a_done: bool,
-    b_done: bool,
-}
-
-impl<K, A, B> GroupedStream<K, A, B> {
-    pub fn close(self, cx: &mut StepContext<'_, '_>) -> Result<(), MigrateError> {
-        cx.txn
-            .execute(&format!("CLOSE \"{}\"", self.cursor_a), &[])?;
-        cx.txn
-            .execute(&format!("CLOSE \"{}\"", self.cursor_b), &[])?;
-        Ok(())
-    }
-}
-
-/// `ORDER BY` clause matching Rust-side `Ord` on the decoded key:
-/// - `NULLS FIRST`, because `Option`'s `Ord` puts `None` first;
-/// - `COLLATE "C"` for text keys, because the merge compares `String`s by
-///   bytes — locale collation on the SQL side would disagree and silently
-///   break group boundaries.
-fn order_clause<T: Table>(column: &str) -> String {
+fn scan_key<T: Table>(column: &str) -> ScanKey<'_> {
     let is_text = T::schema()
         .columns
         .iter()
         .any(|c| c.name == column && c.kind == SqlKind::Text);
-    if is_text {
-        format!("\"{column}\" COLLATE \"C\" ASC NULLS FIRST")
-    } else {
-        format!("\"{column}\" ASC NULLS FIRST")
+    ScanKey { column, is_text }
+}
+
+/// Open scan over a single source table.
+pub struct SingleStream<B: Backend> {
+    scan: B::Scan,
+}
+
+impl<B: Backend, T: Table + FromRow<B>> Fetch<B, T> for () {
+    type Stream = SingleStream<B>;
+    fn open(cx: &mut B::Cx<'_>, tag: &str) -> Result<Self::Stream, MigrateError> {
+        Ok(SingleStream {
+            scan: B::open_scan(cx, T::NAME, None, tag)?,
+        })
+    }
+    fn next_chunk(stream: &mut Self::Stream, cx: &mut B::Cx<'_>) -> Result<Vec<T>, MigrateError> {
+        let mut out = Vec::new();
+        B::scan_chunk(cx, &mut stream.scan, &mut |row| {
+            out.push(T::from_row(row)?);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+    fn close(stream: Self::Stream, cx: &mut B::Cx<'_>) -> Result<(), MigrateError> {
+        B::close_scan(cx, stream.scan)
     }
 }
 
-pub fn open_grouped<K, A: Table, B: Table>(
-    cx: &mut StepContext<'_, '_>,
+/// Client-side state of a streaming merge-join over two key-ordered scans.
+/// The buffers hold at most one fetch chunk plus the group being assembled.
+pub struct GroupedStream<B: Backend, K, A, C> {
+    scan_a: B::Scan,
+    scan_b: B::Scan,
+    buf_a: VecDeque<(K, A)>,
+    buf_b: VecDeque<(K, C)>,
+    a_done: bool,
+    b_done: bool,
+}
+
+fn open_grouped<B, K, A, C>(
+    cx: &mut B::Cx<'_>,
     tag: &str,
     left_col: &str,
     right_col: &str,
-) -> Result<GroupedStream<K, A, B>, MigrateError> {
-    let cursor_a = format!("{tag}_a");
-    let cursor_b = format!("{tag}_b");
-    cx.txn.execute(
-        &format!(
-            "DECLARE \"{cursor_a}\" CURSOR FOR SELECT * FROM \"{}\" ORDER BY {}",
-            A::NAME,
-            order_clause::<A>(left_col)
-        ),
-        &[],
-    )?;
-    cx.txn.execute(
-        &format!(
-            "DECLARE \"{cursor_b}\" CURSOR FOR SELECT * FROM \"{}\" ORDER BY {}",
-            B::NAME,
-            order_clause::<B>(right_col)
-        ),
-        &[],
-    )?;
+) -> Result<GroupedStream<B, K, A, C>, MigrateError>
+where
+    B: Backend,
+    A: Table,
+    C: Table,
+{
     Ok(GroupedStream {
-        cursor_a,
-        cursor_b,
+        scan_a: B::open_scan(
+            cx,
+            A::NAME,
+            Some(&scan_key::<A>(left_col)),
+            &format!("{tag}_a"),
+        )?,
+        scan_b: B::open_scan(
+            cx,
+            C::NAME,
+            Some(&scan_key::<C>(right_col)),
+            &format!("{tag}_b"),
+        )?,
         buf_a: VecDeque::new(),
         buf_b: VecDeque::new(),
         a_done: false,
@@ -124,7 +106,16 @@ pub fn open_grouped<K, A: Table, B: Table>(
     })
 }
 
-/// Produce the next batch of total-join groups. Both cursors are ordered by
+fn close_grouped<B: Backend, K, A, C>(
+    stream: GroupedStream<B, K, A, C>,
+    cx: &mut B::Cx<'_>,
+) -> Result<(), MigrateError> {
+    B::close_scan(cx, stream.scan_a)?;
+    B::close_scan(cx, stream.scan_b)?;
+    Ok(())
+}
+
+/// Produce the next batch of total-join groups. Both scans are ordered by
 /// the join key, so this is a textbook merge: the smaller key on the child
 /// side is an orphan group; otherwise the driver row takes every child with
 /// its key. A group larger than one fetch chunk just keeps refilling — the
@@ -133,29 +124,30 @@ pub fn open_grouped<K, A: Table, B: Table>(
 /// NULL keys: `Option<K>` keys compare `None == None`, so rows with NULL keys
 /// form one group (GROUP BY semantics), unlike a SQL join where NULL matches
 /// nothing. Grouping — not joining — is the declared semantic of `Grouped`.
-pub fn next_grouped<K, A, B>(
-    stream: &mut GroupedStream<K, A, B>,
-    cx: &mut StepContext<'_, '_>,
+fn next_grouped<B, K, A, C>(
+    stream: &mut GroupedStream<B, K, A, C>,
+    cx: &mut B::Cx<'_>,
     left_col: &str,
     right_col: &str,
-) -> Result<Vec<Grouped<A, B>>, MigrateError>
+) -> Result<Vec<Grouped<A, C>>, MigrateError>
 where
-    K: Ord + Clone + FromColumn<Postgres>,
-    A: Table + FromRow<Postgres>,
-    B: Table + FromRow<Postgres>,
+    B: Backend,
+    K: Ord + Clone + FromColumn<B>,
+    A: Table + FromRow<B>,
+    C: Table + FromRow<B>,
 {
     let mut groups = Vec::new();
     while groups.len() < GROUP_CHUNK {
-        refill(
+        refill::<B, K, A>(
             cx,
-            &stream.cursor_a,
+            &mut stream.scan_a,
             left_col,
             &mut stream.buf_a,
             &mut stream.a_done,
         )?;
-        refill(
+        refill::<B, K, C>(
             cx,
-            &stream.cursor_b,
+            &mut stream.scan_b,
             right_col,
             &mut stream.buf_b,
             &mut stream.b_done,
@@ -165,9 +157,9 @@ where
         match (a_key, b_key) {
             (None, None) => break,
             (a_key, Some(bk)) if a_key.as_ref().is_none_or(|ak| bk < *ak) => {
-                let orphans = take_matching(
+                let orphans = take_matching::<B, K, C>(
                     cx,
-                    &stream.cursor_b,
+                    &mut stream.scan_b,
                     right_col,
                     &mut stream.buf_b,
                     &mut stream.b_done,
@@ -177,9 +169,9 @@ where
             }
             (Some(ak), _) => {
                 let (_, driver) = stream.buf_a.pop_front().expect("peeked above");
-                refill(
+                refill::<B, K, A>(
                     cx,
-                    &stream.cursor_a,
+                    &mut stream.scan_a,
                     left_col,
                     &mut stream.buf_a,
                     &mut stream.a_done,
@@ -195,9 +187,9 @@ where
                         A::NAME
                     )));
                 }
-                let children = take_matching(
+                let children = take_matching::<B, K, C>(
                     cx,
-                    &stream.cursor_b,
+                    &mut stream.scan_b,
                     right_col,
                     &mut stream.buf_b,
                     &mut stream.b_done,
@@ -211,48 +203,46 @@ where
     Ok(groups)
 }
 
-fn refill<K, T>(
-    cx: &mut StepContext<'_, '_>,
-    cursor: &str,
+fn refill<B, K, T>(
+    cx: &mut B::Cx<'_>,
+    scan: &mut B::Scan,
     key_col: &str,
     buf: &mut VecDeque<(K, T)>,
     done: &mut bool,
 ) -> Result<(), MigrateError>
 where
-    K: FromColumn<Postgres>,
-    T: FromRow<Postgres>,
+    B: Backend,
+    K: FromColumn<B>,
+    T: FromRow<B>,
 {
     if *done || !buf.is_empty() {
         return Ok(());
     }
-    let rows = cx.txn.query(
-        &format!("FETCH FORWARD {FETCH_CHUNK} FROM \"{cursor}\""),
-        &[],
-    )?;
-    if rows.is_empty() {
-        *done = true;
-        return Ok(());
-    }
-    for row in &rows {
-        let key: K = K::from_column(row, key_col)?;
+    let delivered = B::scan_chunk(cx, scan, &mut |row| {
+        let key = K::from_column(row, key_col)?;
         buf.push_back((key, T::from_row(row)?));
+        Ok(())
+    })?;
+    if delivered == 0 {
+        *done = true;
     }
     Ok(())
 }
 
 /// Drain every buffered row whose key equals `key`, refilling across fetch
 /// boundaries so a group may span any number of chunks.
-fn take_matching<K, T>(
-    cx: &mut StepContext<'_, '_>,
-    cursor: &str,
+fn take_matching<B, K, T>(
+    cx: &mut B::Cx<'_>,
+    scan: &mut B::Scan,
     key_col: &str,
     buf: &mut VecDeque<(K, T)>,
     done: &mut bool,
     key: &K,
 ) -> Result<Vec<T>, MigrateError>
 where
-    K: Ord + FromColumn<Postgres>,
-    T: FromRow<Postgres>,
+    B: Backend,
+    K: Ord + FromColumn<B>,
+    T: FromRow<B>,
 {
     let mut out = Vec::new();
     loop {
@@ -264,9 +254,75 @@ where
                 return Ok(out);
             }
         }
-        refill(cx, cursor, key_col, buf, done)?;
+        refill::<B, K, T>(cx, scan, key_col, buf, done)?;
         if buf.is_empty() {
             return Ok(out);
         }
+    }
+}
+
+impl<B, A, C, L, R> Fetch<B, Grouped<A, C>> for Eq<L, R>
+where
+    B: Backend,
+    A: Table + FromRow<B>,
+    C: Table + FromRow<B>,
+    L: Column<Table = A> + Unique,
+    R: Column<Table = C, SqlType = L::SqlType>,
+    L::SqlType: Ord + Clone + FromColumn<B>,
+{
+    type Stream = GroupedStream<B, L::SqlType, A, C>;
+    fn open(cx: &mut B::Cx<'_>, tag: &str) -> Result<Self::Stream, MigrateError> {
+        open_grouped::<B, L::SqlType, A, C>(cx, tag, L::NAME, R::NAME)
+    }
+    fn next_chunk(
+        stream: &mut Self::Stream,
+        cx: &mut B::Cx<'_>,
+    ) -> Result<Vec<Grouped<A, C>>, MigrateError> {
+        next_grouped(stream, cx, L::NAME, R::NAME)
+    }
+    fn close(stream: Self::Stream, cx: &mut B::Cx<'_>) -> Result<(), MigrateError> {
+        close_grouped(stream, cx)
+    }
+}
+
+/// The FK-backed join: orphans encountered despite the declared constraint
+/// (missing or disabled: schema drift) are a runtime error, never a
+/// delivered group.
+impl<B, A, C, L, R> Fetch<B, GroupedFk<A, C>> for Eq<L, R>
+where
+    B: Backend,
+    A: Table + FromRow<B> + Keyed<Key = L>,
+    C: Table + FromRow<B>,
+    L: Column<Table = A>,
+    R: Column<Table = C, SqlType = L::SqlType> + References<A>,
+    L::SqlType: Ord + Clone + FromColumn<B>,
+{
+    type Stream = GroupedStream<B, L::SqlType, A, C>;
+    fn open(cx: &mut B::Cx<'_>, tag: &str) -> Result<Self::Stream, MigrateError> {
+        open_grouped::<B, L::SqlType, A, C>(cx, tag, L::NAME, R::NAME)
+    }
+    fn next_chunk(
+        stream: &mut Self::Stream,
+        cx: &mut B::Cx<'_>,
+    ) -> Result<Vec<GroupedFk<A, C>>, MigrateError> {
+        let groups = next_grouped(stream, cx, L::NAME, R::NAME)?;
+        let mut out = Vec::with_capacity(groups.len());
+        for group in groups {
+            match group {
+                Grouped::Matched(parent, children) => out.push(GroupedFk(parent, children)),
+                Grouped::Orphans(_) => {
+                    return Err(MigrateError::new(format!(
+                        "orphan child rows in \"{}\" despite a declared FOREIGN KEY into \
+                         \"{}\" — the constraint is missing or disabled (schema drift?)",
+                        C::NAME,
+                        A::NAME
+                    )));
+                }
+            }
+        }
+        Ok(out)
+    }
+    fn close(stream: Self::Stream, cx: &mut B::Cx<'_>) -> Result<(), MigrateError> {
+        close_grouped(stream, cx)
     }
 }

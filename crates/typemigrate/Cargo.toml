@@ -18,6 +18,7 @@ typemigrate-derive = { workspace = true, optional = true }
 bytes = { workspace = true }
 inventory = { workspace = true }
 postgres = { workspace = true }
+rusqlite = { version = "0.40.1", features = ["bundled"] }
 
 [dev-dependencies]
 trybuild = "1"

@@ -55,19 +55,26 @@ pub mod table;
 pub use inventory;
 /// Re-exported for derive-generated code and user row codecs.
 pub use postgres;
+/// Re-exported for user code targeting the SQLite backend.
+pub use rusqlite;
 
-pub use backend::Backend;
 pub use backend::pg::Postgres;
+pub use backend::sqlite::Sqlite;
+pub use backend::{Arg, Backend, ScanKey};
 pub use column::{Column, Eq, JoinSpec, References, Unique};
-pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, StepContext, shadow_name};
+pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, shadow_name};
 pub use entity::{Entity, Id};
 pub use error::MigrateError;
+pub use fetch::Fetch;
 pub use frontier::Frontier;
 pub use graph::{GraphError, MigrationGraph, Step, StepId};
 pub use migrate::{Migrate, MigrateDown};
 pub use row::{FromColumn, FromRow, ToColumn, ToRow};
 pub use rows::IntoRows;
-pub use runner::{DownPlan, DownTo, PlannedDown, PlannedUp, Runner, SyncPlan, SyncReport, Target};
+pub use runner::{
+    DownPlan, DownTo, PgRunner, PlannedDown, PlannedUp, Runner, SqliteRunner, SyncPlan, SyncReport,
+    Target,
+};
 pub use source::{Grouped, GroupedFk, Source, TableRef, table_ref};
 pub use table::{
     AsSqlKind, ColumnDef, ColumnDefault, Generation, Json, Keyed, Origin, Produced, Root, Schema,

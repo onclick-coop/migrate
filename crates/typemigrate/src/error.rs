@@ -29,6 +29,12 @@ impl fmt::Display for MigrateError {
 
 impl std::error::Error for MigrateError {}
 
+impl From<rusqlite::Error> for MigrateError {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::new(err.to_string())
+    }
+}
+
 impl From<postgres::Error> for MigrateError {
     fn from(err: postgres::Error) -> Self {
         // postgres::Error's Display is terse ("db error"); the server detail

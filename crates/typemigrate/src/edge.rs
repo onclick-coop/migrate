@@ -1,9 +1,12 @@
 //! Type-erased migration edges: the registration currency between trait
 //! impls and the graph builder, and the per-edge execution glue.
 
-use crate::backend::pg::{PgRowWriter, Postgres};
+use crate::backend::Backend;
+use crate::backend::pg::Postgres;
+use crate::backend::sqlite::Sqlite;
 use crate::column::JoinSpec;
 use crate::error::MigrateError;
+use crate::fetch::Fetch;
 use crate::migrate::{Migrate, MigrateDown};
 use crate::row::ToRow;
 use crate::rows::IntoRows;
@@ -21,14 +24,11 @@ pub fn shadow_name(table: &str) -> String {
     format!("{table}__next")
 }
 
-/// Handle through which a type-erased edge runs: the step's transaction.
-/// Sources are read from their canonical tables; outputs are written to the
-/// target's shadow table — the swap happens after all edges of the step ran.
-pub struct StepContext<'a, 'conn> {
-    pub txn: &'a mut postgres::Transaction<'conn>,
-}
-
-pub type RunFn = fn(&mut StepContext<'_, '_>) -> Result<(), MigrateError>;
+/// The per-backend entry point of a type-erased edge: sources are read from
+/// their canonical tables, outputs written to the target's shadow table —
+/// the swap happens after all edges of the step ran, inside the same step
+/// transaction the `Cx` belongs to.
+pub type RunFn<B> = fn(&mut <B as Backend>::Cx<'_>) -> Result<(), MigrateError>;
 
 /// One `Migrate`/`MigrateDown` impl, type-erased. `from` has one entry per
 /// source table (two for a `Grouped` join — multiple in-edges in the graph).
@@ -44,7 +44,10 @@ pub struct MigrationEdge {
     pub color: EdgeColor,
     /// Target schema, for deriving `CREATE TABLE <name>__next`.
     pub schema: fn() -> Schema,
-    pub run: RunFn,
+    /// One monomorphized run fn per backend; [`Backend::edge_run`] selects.
+    /// Unconditional until the wasm transport forces feature-gating.
+    pub run_pg: RunFn<Postgres>,
+    pub run_sqlite: RunFn<Sqlite>,
     /// Full Rust path of the destination type (`core::any::type_name`).
     /// Diagnostic identity: lets version-id collisions name both culprit
     /// types, and lets identical re-registrations dedup silently.
@@ -59,7 +62,8 @@ pub struct MigrationEdge {
 impl MigrationEdge {
     pub fn forward<M>() -> Self
     where
-        M: Migrate + ToRow<Postgres>,
+        M: Migrate + ToRow<Postgres> + ToRow<Sqlite>,
+        M::On: Fetch<Postgres, M::From> + Fetch<Sqlite, M::From>,
     {
         // Post-monomorphization generation witness (stable inline-const):
         // fires for EVERY registration path — including manifest-style
@@ -78,7 +82,8 @@ impl MigrationEdge {
             to: table_ref::<M>(),
             color: EdgeColor::Forward,
             schema: M::schema,
-            run: run_edge::<M, ForwardBody>,
+            run_pg: run_edge::<Postgres, M, ForwardBody>,
+            run_sqlite: run_edge::<Sqlite, M, ForwardBody>,
             type_name: core::any::type_name::<M>(),
             code_hash: "",
         }
@@ -86,7 +91,8 @@ impl MigrationEdge {
 
     pub fn reverse<M>() -> Self
     where
-        M: MigrateDown + ToRow<Postgres>,
+        M: MigrateDown + ToRow<Postgres> + ToRow<Sqlite>,
+        M::On: Fetch<Postgres, M::From> + Fetch<Sqlite, M::From>,
     {
         // As `forward`: the witness net that covers manifest registration.
         const {
@@ -102,7 +108,8 @@ impl MigrationEdge {
             to: table_ref::<M>(),
             color: EdgeColor::Reverse,
             schema: M::schema,
-            run: run_edge::<M, ReverseBody>,
+            run_pg: run_edge::<Postgres, M, ReverseBody>,
+            run_sqlite: run_edge::<Sqlite, M, ReverseBody>,
             type_name: core::any::type_name::<M>(),
             code_hash: "",
         }
@@ -112,14 +119,14 @@ impl MigrationEdge {
 /// Selects which trait's `migrate` body an erased edge runs. `Migrate` and
 /// `MigrateDown` are distinct traits (that's what makes edge color
 /// type-derived), so the shared streaming loop is generic over this hook.
-trait EdgeBody<M: Table + ToRow<Postgres>> {
+trait EdgeBody<M: Table> {
     type From: Source;
     type On: JoinSpec<Self::From>;
     fn transform(unit: Self::From) -> Result<Vec<M>, MigrateError>;
 }
 
 struct ForwardBody;
-impl<M: Migrate + ToRow<Postgres>> EdgeBody<M> for ForwardBody {
+impl<M: Migrate> EdgeBody<M> for ForwardBody {
     type From = M::From;
     type On = M::On;
     fn transform(unit: M::From) -> Result<Vec<M>, MigrateError> {
@@ -128,7 +135,7 @@ impl<M: Migrate + ToRow<Postgres>> EdgeBody<M> for ForwardBody {
 }
 
 struct ReverseBody;
-impl<M: MigrateDown + ToRow<Postgres>> EdgeBody<M> for ReverseBody {
+impl<M: MigrateDown> EdgeBody<M> for ReverseBody {
     type From = M::From;
     type On = M::On;
     fn transform(unit: M::From) -> Result<Vec<M>, MigrateError> {
@@ -136,61 +143,39 @@ impl<M: MigrateDown + ToRow<Postgres>> EdgeBody<M> for ReverseBody {
     }
 }
 
-/// The streaming loop shared by every edge: cursor out of the source(s),
-/// `migrate` per unit, binary-`COPY` the outputs into the target's shadow
-/// table.
-///
-/// One `COPY` per fetch chunk, not per edge: an active `COPY` occupies the
-/// connection, and everything must run on the one connection inside the
-/// step's transaction (shadow tables are invisible anywhere else) — so the
-/// stream is FETCH a chunk, transform (pure, no connection needed), stream
-/// the outputs through a `COPY`, finish it, FETCH the next. Begin/end
-/// overhead amortizes over ~1024 source rows; memory stays O(chunk).
-///
-/// Trade-off vs per-row INSERT (measured ~28x: 43.4s -> 1.5s for 300k rows,
-/// see bulk_throughput_against_postgres): a constraint violation reports at
-/// the chunk's finish rather than pinpointing the offending row — acceptable
-/// since any error rolls back the whole step.
-fn run_edge<M, B>(cx: &mut StepContext<'_, '_>) -> Result<(), MigrateError>
+/// The streaming loop shared by every edge on every backend: scan a chunk
+/// out of the source(s), `migrate` per unit (pure, no connection needed),
+/// bulk-write the outputs into the target's shadow table, repeat. Memory
+/// stays O(chunk x fan-out). The write strategy is the backend's
+/// ([`Backend::write_chunk`]): binary `COPY` on Postgres (measured ~28x over
+/// per-row INSERT, see bulk_throughput_against_postgres), cached prepared
+/// INSERTs on SQLite (in-process — there is no round trip to batch away).
+fn run_edge<B, M, Body>(cx: &mut B::Cx<'_>) -> Result<(), MigrateError>
 where
-    M: Table + ToRow<Postgres>,
-    B: EdgeBody<M>,
+    B: Backend,
+    M: Table + ToRow<B>,
+    Body: EdgeBody<M>,
+    Body::On: Fetch<B, Body::From>,
 {
     let schema = M::schema();
-    let columns = schema
-        .columns
-        .iter()
-        .map(|c| format!("\"{}\"", c.name))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let types: Vec<postgres::types::Type> =
-        schema.columns.iter().map(|c| c.kind.pg_type()).collect();
-    let copy = format!(
-        "COPY \"{}\" ({columns}) FROM STDIN WITH (FORMAT binary)",
-        shadow_name(schema.table)
-    );
-
+    let shadow = shadow_name(schema.table);
     let tag = format!("tm_cursor_{}", M::VERSION_ID);
-    let mut stream = <B::On as JoinSpec<B::From>>::open(cx, &tag)?;
+    let mut stream = <Body::On as Fetch<B, Body::From>>::open(cx, &tag)?;
     loop {
-        let chunk = <B::On as JoinSpec<B::From>>::next_chunk(&mut stream, cx)?;
+        let chunk = <Body::On as Fetch<B, Body::From>>::next_chunk(&mut stream, cx)?;
         if chunk.is_empty() {
             break;
         }
-        let sink = cx.txn.copy_in(&copy)?;
-        let mut writer = postgres::binary_copy::BinaryCopyInWriter::new(sink, &types);
+        let mut outs: Vec<M> = Vec::new();
         for unit in chunk {
-            for out in B::transform(unit)? {
-                let mut row = PgRowWriter::default();
-                out.bind_row(&mut row)?;
-                writer.write(&row.0)?;
-            }
+            outs.extend(Body::transform(unit)?);
         }
-        writer.finish()?;
+        B::write_chunk(cx, &schema, &shadow, &outs)?;
     }
-    // Cursors must be closed before the step's swap: an open cursor pins its
-    // table and DROP TABLE fails, even within the owning transaction.
-    <B::On as JoinSpec<B::From>>::close(stream, cx)?;
+    // Scans must be closed before the step's swap where the backend pins
+    // scanned tables (Postgres: an open cursor blocks DROP TABLE, even
+    // within the owning transaction).
+    <Body::On as Fetch<B, Body::From>>::close(stream, cx)?;
     Ok(())
 }
 

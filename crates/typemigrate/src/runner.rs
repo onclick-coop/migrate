@@ -1,7 +1,8 @@
-//! The Postgres runner: executes what the graph derived, one atomic step per
-//! transaction. Synchronous (`postgres`, the blocking wrapper over
-//! tokio-postgres) — migrations are a batch job; async buys nothing and
-//! would infect the type-erased `RunFn` signatures.
+//! The runner: executes what the graph derived, one atomic step per
+//! transaction, generic over the [`Backend`]. Synchronous — migrations are a
+//! batch job; async buys nothing here and would infect the type-erased
+//! `RunFn` signatures (revisited when the D1/wasm transport lands, which has
+//! a concrete reason).
 //!
 //! Direction asymmetry (settled 2026-07-02): `up`'s target is implicit — the
 //! graph is the source of truth for "desired", so pending = walk the whole
@@ -14,18 +15,18 @@
 
 use std::collections::{HashMap, HashSet};
 
-use postgres::Client;
-
-use crate::edge::{StepContext, shadow_name};
+use crate::backend::pg::Postgres;
+use crate::backend::sqlite::Sqlite;
+use crate::backend::{Arg, Backend};
+use crate::edge::shadow_name;
 use crate::error::MigrateError;
 use crate::graph::{MigrationGraph, Step, StepId};
-use crate::ledger::{DEFAULT_PREFIX, frontier_ddl, log_ddl};
+use crate::ledger::DEFAULT_PREFIX;
+use crate::row::FromColumn;
 use crate::source::{TableRef, table_ref};
 use crate::table::Table;
 
-/// Fixed key for `pg_advisory_lock`, held for the whole run so concurrent
-/// instances cannot race the swap.
-pub const ADVISORY_LOCK_KEY: i64 = 0x7479_7065_6d69_6772; // "typemigr"
+pub use crate::backend::pg::ADVISORY_LOCK_KEY;
 
 /// Selector for a *history-addressed* down walk ("undo that run").
 /// State-addressed rollback ("take users back to `UserV2`") is
@@ -140,30 +141,39 @@ pub struct SyncReport {
     pub applied: usize,
 }
 
-pub struct Runner<'a> {
-    client: &'a mut Client,
+pub struct Runner<'a, B: Backend> {
+    conn: &'a mut B::Conn,
     ledger_prefix: String,
 }
 
-impl<'a> Runner<'a> {
-    pub fn new(client: &'a mut Client) -> Self {
+/// The Postgres runner (`Runner::new(&mut postgres::Client)`).
+pub type PgRunner<'a> = Runner<'a, Postgres>;
+/// The SQLite runner (`Runner::new(&mut rusqlite::Connection)`).
+pub type SqliteRunner<'a> = Runner<'a, Sqlite>;
+
+impl<'a, B: Backend> Runner<'a, B>
+where
+    String: FromColumn<B>,
+    i64: FromColumn<B>,
+{
+    pub fn new(conn: &'a mut B::Conn) -> Self {
         Self {
-            client,
+            conn,
             ledger_prefix: DEFAULT_PREFIX.to_string(),
         }
     }
 
-    pub fn with_ledger_prefix(client: &'a mut Client, prefix: impl Into<String>) -> Self {
+    pub fn with_ledger_prefix(conn: &'a mut B::Conn, prefix: impl Into<String>) -> Self {
         Self {
-            client,
+            conn,
             ledger_prefix: prefix.into(),
         }
     }
 
-    /// Walk the forward DAG: advisory lock, ensure ledger tables, create
-    /// genesis roots not yet on the frontier, then run every pending step
-    /// (steps whose sources all sit on the current frontier) in derived
-    /// order. Fresh DB = empty frontier = replay everything from the roots.
+    /// Walk the forward DAG: run lock, ensure ledger tables, create genesis
+    /// roots not yet on the frontier, then run every pending step (steps
+    /// whose sources all sit on the current frontier) in derived order.
+    /// Fresh DB = empty frontier = replay everything from the roots.
     /// Returns the number of steps applied.
     ///
     /// Code drift ([`Runner::check_drift`]) is reported to stderr before
@@ -184,18 +194,11 @@ impl<'a> Runner<'a> {
     /// edges, or pre-hash history) are exempt.
     pub fn check_drift(&mut self, graph: &MigrationGraph) -> Result<Vec<String>, MigrateError> {
         self.ensure_ledger()?;
-        let rows = self.client.query(
-            &format!(
-                "SELECT DISTINCT ON (step_id) step_id, direction, code_hash \
-                 FROM {}_log ORDER BY step_id, seq DESC",
-                self.ledger_prefix
-            ),
-            &[],
-        )?;
-        let applied: HashMap<String, String> = rows
-            .iter()
-            .filter(|r| r.get::<_, String>("direction") == "up")
-            .map(|r| (r.get("step_id"), r.get("code_hash")))
+        let applied: HashMap<String, String> = self
+            .latest_log_rows()?
+            .into_iter()
+            .filter(|row| row.direction == "up")
+            .map(|row| (row.step_id, row.code_hash))
             .collect();
         let mut warnings = Vec::new();
         for step in graph.steps() {
@@ -218,11 +221,10 @@ impl<'a> Runner<'a> {
         &mut self,
         body: impl FnOnce(&mut Self) -> Result<T, MigrateError>,
     ) -> Result<T, MigrateError> {
-        self.client
-            .query("SELECT pg_advisory_lock($1)", &[&ADVISORY_LOCK_KEY])?;
+        B::prepare_conn(self.conn)?;
+        B::lock(self.conn)?;
         let result = body(self);
-        self.client
-            .query("SELECT pg_advisory_unlock($1)", &[&ADVISORY_LOCK_KEY])?;
+        B::unlock(self.conn)?;
         result
     }
 
@@ -443,10 +445,10 @@ impl<'a> Runner<'a> {
         })
     }
 
-    /// Execute a plan from [`Runner::plan_sync`]: advisory lock, downs in
-    /// reverse log order, then ups in derived order — each step one
-    /// transaction, all re-validated against the live frontier (a stale plan
-    /// fails, never corrupts).
+    /// Execute a plan from [`Runner::plan_sync`]: run lock, downs in reverse
+    /// log order, then ups in derived order — each step one transaction, all
+    /// re-validated against the live frontier (a stale plan fails, never
+    /// corrupts).
     pub fn run_sync(
         &mut self,
         graph: &MigrationGraph,
@@ -509,26 +511,46 @@ impl<'a> Runner<'a> {
         })
     }
 
-    /// Latest-`up` log rows (step id, seq, run id), most recent first.
-    fn applied_up_rows(&mut self) -> Result<Vec<(String, i64, i64)>, MigrateError> {
-        let rows = self.client.query(
+    /// Latest log row per step, decoded backend-agnostically and folded in
+    /// Rust (replaces Postgres-only `DISTINCT ON`).
+    fn latest_log_rows(&mut self) -> Result<Vec<LatestLogRow>, MigrateError> {
+        let mut latest: HashMap<String, LatestLogRow> = HashMap::new();
+        B::conn_query_each(
+            self.conn,
             &format!(
-                "SELECT DISTINCT ON (step_id) step_id, seq, direction, run_id \
-                 FROM {}_log ORDER BY step_id, seq DESC",
+                "SELECT step_id, seq, direction, code_hash, run_id FROM {}_log ORDER BY seq ASC",
                 self.ledger_prefix
             ),
             &[],
+            &mut |row| {
+                let entry = LatestLogRow {
+                    step_id: String::from_column(row, "step_id")?,
+                    seq: i64::from_column(row, "seq")?,
+                    direction: String::from_column(row, "direction")?,
+                    code_hash: String::from_column(row, "code_hash")?,
+                    run_id: i64::from_column(row, "run_id")?,
+                };
+                // seq ASC: a later row for the same step overwrites.
+                latest.insert(entry.step_id.clone(), entry);
+                Ok(())
+            },
         )?;
-        let mut applied: Vec<(String, i64, i64)> = rows
-            .iter()
-            .filter(|r| r.get::<_, String>("direction") == "up")
-            .map(|r| (r.get("step_id"), r.get("seq"), r.get("run_id")))
+        Ok(latest.into_values().collect())
+    }
+
+    /// Latest-`up` log rows (step id, seq, run id), most recent first.
+    fn applied_up_rows(&mut self) -> Result<Vec<(String, i64, i64)>, MigrateError> {
+        let mut applied: Vec<(String, i64, i64)> = self
+            .latest_log_rows()?
+            .into_iter()
+            .filter(|row| row.direction == "up")
+            .map(|row| (row.step_id, row.seq, row.run_id))
             .collect();
         applied.sort_by_key(|(_, seq, _)| std::cmp::Reverse(*seq));
         Ok(applied)
     }
 
-    /// Execute a plan from [`Runner::plan_down`]: advisory lock, then each
+    /// Execute a plan from [`Runner::plan_down`]: run lock, then each
     /// planned step in reverse log order (one transaction each), appending
     /// `down` rows to the log — history is never deleted. Re-validates
     /// against the live frontier, so a stale plan fails instead of
@@ -596,25 +618,25 @@ impl<'a> Runner<'a> {
                         .map(|i| (e.from_schemas[i])())
                 })
                 .expect("a root always has an outgoing edge");
-            let mut txn = self.client.transaction()?;
-            txn.execute(&schema.create_sql(None), &[])?;
-            txn.execute(
+            let mut cx = B::begin(self.conn)?;
+            B::execute(&mut cx, &B::create_table_sql(&schema, None), &[])?;
+            B::execute(
+                &mut cx,
                 &format!(
                     "INSERT INTO {}_frontier (table_name, version) VALUES ($1, $2)",
                     self.ledger_prefix
                 ),
-                &[&root.table, &root.version],
+                &[Arg::Str(root.table), Arg::Str(root.version)],
             )?;
-            txn.commit()?;
+            B::commit(cx)?;
             frontier.insert(root.table.to_string(), root.version.to_string());
         }
         Ok(())
     }
 
     pub fn ensure_ledger(&mut self) -> Result<(), MigrateError> {
-        self.client.batch_execute(&log_ddl(&self.ledger_prefix))?;
-        self.client
-            .batch_execute(&frontier_ddl(&self.ledger_prefix))?;
+        B::conn_batch(self.conn, &B::log_ddl(&self.ledger_prefix))?;
+        B::conn_batch(self.conn, &B::frontier_ddl(&self.ledger_prefix))?;
         Ok(())
     }
 
@@ -635,36 +657,48 @@ impl<'a> Runner<'a> {
 
     /// Current frontier vector: physical table -> version id.
     pub fn frontier(&mut self) -> Result<HashMap<String, String>, MigrateError> {
-        let rows = self.client.query(
+        let mut frontier = HashMap::new();
+        B::conn_query_each(
+            self.conn,
             &format!(
                 "SELECT table_name, version FROM {}_frontier",
                 self.ledger_prefix
             ),
             &[],
+            &mut |row| {
+                frontier.insert(
+                    String::from_column(row, "table_name")?,
+                    String::from_column(row, "version")?,
+                );
+                Ok(())
+            },
         )?;
-        Ok(rows
-            .iter()
-            .map(|r| (r.get("table_name"), r.get("version")))
-            .collect())
+        Ok(frontier)
     }
 
     fn next_run_id(&mut self) -> Result<i64, MigrateError> {
-        let row = self.client.query_one(
+        let mut next = 1i64;
+        B::conn_query_each(
+            self.conn,
             &format!(
-                "SELECT COALESCE(MAX(run_id), 0) + 1 FROM {}_log",
+                "SELECT COALESCE(MAX(run_id), 0) + 1 AS next_run FROM {}_log",
                 self.ledger_prefix
             ),
             &[],
+            &mut |row| {
+                next = i64::from_column(row, "next_run")?;
+                Ok(())
+            },
         )?;
-        Ok(row.get(0))
+        Ok(next)
     }
 
     /// One atomic forward step, one transaction:
     /// 1. `CREATE TABLE <target>__next` per edge target
-    /// 2. run every edge (cursor over sources, `migrate` per unit, insert
+    /// 2. run every edge (scan the sources, `migrate` per unit, bulk-write
     ///    into shadows)
     /// 3. swap: drop replaced tables, rename shadows into place, apply
-    ///    derived DROPs
+    ///    derived DROPs (bracketed by the backend's FK strategy)
     /// 4. ledger log + frontier update, commit
     ///
     /// Crash recovery is deliberately dumb in v1: an uncommitted transaction
@@ -676,37 +710,40 @@ impl<'a> Runner<'a> {
         step: &Step,
         run_id: i64,
     ) -> Result<(), MigrateError> {
-        let mut txn = self.client.transaction()?;
+        let prefix = self.ledger_prefix.clone();
+        let mut cx = B::begin(self.conn)?;
 
         for &ei in &step.edges {
             let schema = (graph.edges()[ei].schema)();
-            txn.execute(&schema.create_sql(Some(&shadow_name(schema.table))), &[])?;
+            B::execute(
+                &mut cx,
+                &B::create_table_sql(&schema, Some(&shadow_name(schema.table))),
+                &[],
+            )?;
         }
 
-        {
-            let mut cx = StepContext { txn: &mut txn };
-            for &ei in &step.edges {
-                (graph.edges()[ei].run)(&mut cx)?;
-            }
+        for &ei in &step.edges {
+            B::edge_run(&graph.edges()[ei])(&mut cx)?;
         }
 
-        // FKs pin the tables being replaced or dropped: detach first.
-        let mut detached = Vec::new();
-        for target in &step.targets {
-            if !step.creates.contains(&target.table) {
-                detached.extend(detach_incoming_fks(&mut txn, target.table)?);
-            }
-        }
-        for dropped in &step.drops {
-            detached.extend(detach_incoming_fks(&mut txn, dropped)?);
-        }
+        // FKs pin the tables being replaced or dropped: let the backend
+        // prepare (Postgres detaches constraints; SQLite has enforcement off).
+        let mut swapped: Vec<&str> = step
+            .targets
+            .iter()
+            .filter(|t| !step.creates.contains(&t.table))
+            .map(|t| t.table)
+            .collect();
+        swapped.extend(step.drops.iter().copied());
+        let fk_state = B::fk_prepare_swap(&mut cx, &swapped)?;
 
         // Atomic swap (transactional DDL): reads are done, replace tables.
         for target in &step.targets {
             if !step.creates.contains(&target.table) {
-                txn.execute(&format!("DROP TABLE \"{}\"", target.table), &[])?;
+                B::execute(&mut cx, &format!("DROP TABLE \"{}\"", target.table), &[])?;
             }
-            txn.execute(
+            B::execute(
+                &mut cx,
                 &format!(
                     "ALTER TABLE \"{}\" RENAME TO \"{}\"",
                     shadow_name(target.table),
@@ -716,45 +753,26 @@ impl<'a> Runner<'a> {
             )?;
         }
         for dropped in &step.drops {
-            txn.execute(&format!("DROP TABLE \"{dropped}\""), &[])?;
+            B::execute(&mut cx, &format!("DROP TABLE \"{dropped}\""), &[])?;
         }
         let renamed: Vec<&str> = step.targets.iter().map(|t| t.table).collect();
-        reattach_fks(&mut txn, detached, &renamed, &step.drops)?;
+        B::fk_finish_swap(&mut cx, fk_state, &renamed, &step.drops)?;
 
         // Ledger: append the log row and materialize the new frontier in the
         // same transaction, so neither can drift from the data.
-        let edges_json = edges_json(graph, &step.edges);
-        let code_hash = combined_code_hash(graph, &step.edges);
-        txn.execute(
-            &format!(
-                "INSERT INTO {}_log (step_id, run_id, direction, edges, code_hash, status, \
-                 started_at, finished_at) \
-                 VALUES ($1, $2, 'up', $3::text::jsonb, $4, 'applied', now(), now())",
-                self.ledger_prefix
-            ),
-            &[&step.id.0, &run_id, &edges_json, &code_hash],
+        Self::append_ledger(
+            &prefix,
+            &mut cx,
+            step,
+            run_id,
+            "up",
+            &edges_json(graph, &step.edges),
+            &combined_code_hash(graph, &step.edges),
+            &step.drops,
+            &step.targets,
         )?;
-        for dropped in &step.drops {
-            txn.execute(
-                &format!(
-                    "DELETE FROM {}_frontier WHERE table_name = $1",
-                    self.ledger_prefix
-                ),
-                &[dropped],
-            )?;
-        }
-        for target in &step.targets {
-            txn.execute(
-                &format!(
-                    "INSERT INTO {}_frontier (table_name, version) VALUES ($1, $2) \
-                     ON CONFLICT (table_name) DO UPDATE SET version = EXCLUDED.version",
-                    self.ledger_prefix
-                ),
-                &[&target.table, &target.version],
-            )?;
-        }
 
-        txn.commit()?;
+        B::commit(cx)?;
         Ok(())
     }
 
@@ -769,31 +787,32 @@ impl<'a> Runner<'a> {
         step: &Step,
         run_id: i64,
     ) -> Result<(), MigrateError> {
-        let mut txn = self.client.transaction()?;
+        let prefix = self.ledger_prefix.clone();
+        let mut cx = B::begin(self.conn)?;
 
         for &ri in &step.reverse_edges {
             let schema = (graph.edges()[ri].schema)();
-            txn.execute(&schema.create_sql(Some(&shadow_name(schema.table))), &[])?;
+            B::execute(
+                &mut cx,
+                &B::create_table_sql(&schema, Some(&shadow_name(schema.table))),
+                &[],
+            )?;
         }
 
-        {
-            let mut cx = StepContext { txn: &mut txn };
-            for &ri in &step.reverse_edges {
-                (graph.edges()[ri].run)(&mut cx)?;
-            }
+        for &ri in &step.reverse_edges {
+            B::edge_run(&graph.edges()[ri])(&mut cx)?;
         }
 
-        // FKs pin the tables being replaced or dropped: detach first.
+        // FKs pin the tables being replaced or dropped: backend prepares.
         let target_tables: HashSet<&str> = step.targets.iter().map(|t| t.table).collect();
-        let mut detached = Vec::new();
-        for source in &step.sources {
-            if target_tables.contains(source.table) {
-                detached.extend(detach_incoming_fks(&mut txn, source.table)?);
-            }
-        }
-        for created in &step.creates {
-            detached.extend(detach_incoming_fks(&mut txn, created)?);
-        }
+        let mut swapped: Vec<&str> = step
+            .sources
+            .iter()
+            .filter(|s| target_tables.contains(s.table))
+            .map(|s| s.table)
+            .collect();
+        swapped.extend(step.creates.iter().copied());
+        let fk_state = B::fk_prepare_swap(&mut cx, &swapped)?;
 
         // Swap back: restore every source table. A source that the forward
         // step rewrote (same NAME among targets) currently exists and is
@@ -801,9 +820,10 @@ impl<'a> Runner<'a> {
         // shadow renames straight into place.
         for source in &step.sources {
             if target_tables.contains(source.table) {
-                txn.execute(&format!("DROP TABLE \"{}\"", source.table), &[])?;
+                B::execute(&mut cx, &format!("DROP TABLE \"{}\"", source.table), &[])?;
             }
-            txn.execute(
+            B::execute(
+                &mut cx,
                 &format!(
                     "ALTER TABLE \"{}\" RENAME TO \"{}\"",
                     shadow_name(source.table),
@@ -813,45 +833,78 @@ impl<'a> Runner<'a> {
             )?;
         }
         for created in &step.creates {
-            txn.execute(&format!("DROP TABLE \"{created}\""), &[])?;
+            B::execute(&mut cx, &format!("DROP TABLE \"{created}\""), &[])?;
         }
         let renamed: Vec<&str> = step.sources.iter().map(|s| s.table).collect();
-        reattach_fks(&mut txn, detached, &renamed, &step.creates)?;
+        B::fk_finish_swap(&mut cx, fk_state, &renamed, &step.creates)?;
 
-        let edges_json = edges_json(graph, &step.reverse_edges);
-        let code_hash = combined_code_hash(graph, &step.reverse_edges);
-        txn.execute(
-            &format!(
-                "INSERT INTO {}_log (step_id, run_id, direction, edges, code_hash, status, \
-                 started_at, finished_at) \
-                 VALUES ($1, $2, 'down', $3::text::jsonb, $4, 'applied', now(), now())",
-                self.ledger_prefix
-            ),
-            &[&step.id.0, &run_id, &edges_json, &code_hash],
+        Self::append_ledger(
+            &prefix,
+            &mut cx,
+            step,
+            run_id,
+            "down",
+            &edges_json(graph, &step.reverse_edges),
+            &combined_code_hash(graph, &step.reverse_edges),
+            &step.creates,
+            &step.sources,
         )?;
-        for created in &step.creates {
-            txn.execute(
-                &format!(
-                    "DELETE FROM {}_frontier WHERE table_name = $1",
-                    self.ledger_prefix
-                ),
-                &[created],
-            )?;
-        }
-        for source in &step.sources {
-            txn.execute(
-                &format!(
-                    "INSERT INTO {}_frontier (table_name, version) VALUES ($1, $2) \
-                     ON CONFLICT (table_name) DO UPDATE SET version = EXCLUDED.version",
-                    self.ledger_prefix
-                ),
-                &[&source.table, &source.version],
-            )?;
-        }
 
-        txn.commit()?;
+        B::commit(cx)?;
         Ok(())
     }
+
+    /// Log row + frontier materialization, inside the step's transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn append_ledger(
+        prefix: &str,
+        cx: &mut B::Cx<'_>,
+        step: &Step,
+        run_id: i64,
+        direction: &str,
+        edges_json: &str,
+        code_hash: &str,
+        removed: &[&str],
+        now_live: &[TableRef],
+    ) -> Result<(), MigrateError> {
+        B::execute(
+            cx,
+            &B::insert_log_sql(prefix),
+            &[
+                Arg::Str(&step.id.0),
+                Arg::I64(run_id),
+                Arg::Str(direction),
+                Arg::Str(edges_json),
+                Arg::Str(code_hash),
+            ],
+        )?;
+        for table in removed {
+            B::execute(
+                cx,
+                &format!("DELETE FROM {prefix}_frontier WHERE table_name = $1"),
+                &[Arg::Str(table)],
+            )?;
+        }
+        for table_ref in now_live {
+            B::execute(
+                cx,
+                &format!(
+                    "INSERT INTO {prefix}_frontier (table_name, version) VALUES ($1, $2) \
+                     ON CONFLICT (table_name) DO UPDATE SET version = excluded.version"
+                ),
+                &[Arg::Str(table_ref.table), Arg::Str(table_ref.version)],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+struct LatestLogRow {
+    step_id: String,
+    seq: i64,
+    direction: String,
+    code_hash: String,
+    run_id: i64,
 }
 
 /// One code hash per step: the sorted, joined hashes of its edges (empty
@@ -865,64 +918,6 @@ fn combined_code_hash(graph: &MigrationGraph, edge_indices: &[usize]) -> String 
         .collect();
     hashes.sort_unstable();
     hashes.join("+")
-}
-
-/// FOREIGN KEY constraints pin the tables they reference: DROP/RENAME in
-/// the swap would fail (or silently cascade). Before the swap, capture and
-/// drop every FK pointing AT `table` (from live tables and this step's
-/// shadows alike — pg_catalog sees both); after the swap, re-add them by
-/// their saved definition, which re-resolves table names to the swapped-in
-/// replacements. Returns (referrer, constraint name, definition).
-fn detach_incoming_fks(
-    txn: &mut postgres::Transaction<'_>,
-    table: &str,
-) -> Result<Vec<(String, String, String)>, MigrateError> {
-    let rows = txn.query(
-        "SELECT conrelid::regclass::text AS referrer, conname::text AS name, \
-                pg_get_constraintdef(oid) AS def \
-         FROM pg_constraint WHERE contype = 'f' AND confrelid = $1::text::regclass",
-        &[&table],
-    )?;
-    let mut detached = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let (referrer, name, def): (String, String, String) =
-            (row.get("referrer"), row.get("name"), row.get("def"));
-        txn.execute(
-            &format!("ALTER TABLE {referrer} DROP CONSTRAINT \"{name}\""),
-            &[],
-        )?;
-        detached.push((referrer, name, def));
-    }
-    Ok(detached)
-}
-
-/// Re-add detached FKs after the swap. Referrers that were shadows get
-/// mapped to their post-rename names; referrers dropped by the step are
-/// skipped (their constraints died with them). A re-add whose referenced
-/// table no longer exists fails loudly — an FK pointing at a dropped table
-/// is a conflict the developer must resolve, not silently discard.
-fn reattach_fks(
-    txn: &mut postgres::Transaction<'_>,
-    detached: Vec<(String, String, String)>,
-    renamed_shadows: &[&str],
-    dropped: &[&str],
-) -> Result<(), MigrateError> {
-    for (referrer, name, def) in detached {
-        let bare = referrer.rsplit('.').next().unwrap_or(&referrer);
-        if dropped.contains(&bare) {
-            continue;
-        }
-        let target = renamed_shadows
-            .iter()
-            .find(|t| shadow_name(t) == bare)
-            .map(|t| format!("\"{t}\""))
-            .unwrap_or_else(|| referrer.clone());
-        txn.execute(
-            &format!("ALTER TABLE {target} ADD CONSTRAINT \"{name}\" {def}"),
-            &[],
-        )?;
-    }
-    Ok(())
 }
 
 fn step_label(sources: &[TableRef]) -> String {

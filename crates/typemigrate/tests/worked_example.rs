@@ -691,7 +691,7 @@ fn adopt_users_at_v1(client: &mut postgres::Client) {
             &[],
         )
         .unwrap();
-    typemigrate::Runner::new(client).ensure_ledger().unwrap();
+    typemigrate::PgRunner::new(client).ensure_ledger().unwrap();
     client
         .execute(
             "INSERT INTO _typemigrate_frontier (table_name, version) VALUES ('users', 'UserV1')",
@@ -713,7 +713,7 @@ fn end_to_end_against_postgres() {
     })
     .unwrap();
 
-    let applied = typemigrate::Runner::new(&mut client).up(&graph).unwrap();
+    let applied = typemigrate::PgRunner::new(&mut client).up(&graph).unwrap();
     assert_eq!(applied, 2, "both steps pending from UserV1");
 
     // users is now V3: full_name derived, address column gone.
@@ -773,7 +773,7 @@ fn end_to_end_against_postgres() {
     }));
 
     // Idempotent: nothing pending on a second run.
-    let applied = typemigrate::Runner::new(&mut client).up(&graph).unwrap();
+    let applied = typemigrate::PgRunner::new(&mut client).up(&graph).unwrap();
     assert_eq!(applied, 0);
 
     // ------------------------------------------------------------------
@@ -801,7 +801,7 @@ fn end_to_end_against_postgres() {
         down: [UserV2],
     })
     .unwrap();
-    let applied = typemigrate::Runner::new(&mut client).up(&graph2).unwrap();
+    let applied = typemigrate::PgRunner::new(&mut client).up(&graph2).unwrap();
     assert_eq!(applied, 1, "only the fan-in step is pending");
 
     let users = client
@@ -843,7 +843,7 @@ fn end_to_end_against_postgres() {
         .collect();
     assert_eq!(frontier, vec![("users".to_string(), "UserV4".to_string())]);
 
-    let applied = typemigrate::Runner::new(&mut client).up(&graph2).unwrap();
+    let applied = typemigrate::PgRunner::new(&mut client).up(&graph2).unwrap();
     assert_eq!(applied, 0);
 }
 
@@ -870,7 +870,7 @@ fn bulk_throughput_against_postgres() {
             &[],
         )
         .unwrap();
-    typemigrate::Runner::new(&mut client)
+    typemigrate::PgRunner::new(&mut client)
         .ensure_ledger()
         .unwrap();
     client
@@ -886,7 +886,10 @@ fn bulk_throughput_against_postgres() {
     })
     .unwrap();
     let start = std::time::Instant::now();
-    assert_eq!(typemigrate::Runner::new(&mut client).up(&graph).unwrap(), 2);
+    assert_eq!(
+        typemigrate::PgRunner::new(&mut client).up(&graph).unwrap(),
+        2
+    );
     eprintln!(
         "bulk up: 100k users -> V3 + addresses (300k rows written) in {:?}",
         start.elapsed()
@@ -918,7 +921,10 @@ fn code_hash_drift_against_postgres() {
         edge.code_hash = "cafebabecafebabe";
     }
     let graph = MigrationGraph::new(edges).unwrap();
-    assert_eq!(typemigrate::Runner::new(&mut client).up(&graph).unwrap(), 2);
+    assert_eq!(
+        typemigrate::PgRunner::new(&mut client).up(&graph).unwrap(),
+        2
+    );
 
     // One combined hash per step: the split step has two edges.
     let hashes: Vec<String> = client
@@ -934,7 +940,7 @@ fn code_hash_drift_against_postgres() {
 
     // In-sync graph: no drift.
     assert!(
-        typemigrate::Runner::new(&mut client)
+        typemigrate::PgRunner::new(&mut client)
             .check_drift(&graph)
             .unwrap()
             .is_empty()
@@ -947,7 +953,7 @@ fn code_hash_drift_against_postgres() {
             &[],
         )
         .unwrap();
-    let warnings = typemigrate::Runner::new(&mut client)
+    let warnings = typemigrate::PgRunner::new(&mut client)
         .check_drift(&graph)
         .unwrap();
     assert_eq!(warnings.len(), 1);
@@ -955,7 +961,10 @@ fn code_hash_drift_against_postgres() {
     assert!(warnings[0].contains("NOT be re-run"), "{}", warnings[0]);
 
     // Drift warns; it never re-applies: nothing is pending.
-    assert_eq!(typemigrate::Runner::new(&mut client).up(&graph).unwrap(), 0);
+    assert_eq!(
+        typemigrate::PgRunner::new(&mut client).up(&graph).unwrap(),
+        0
+    );
 }
 
 /// The sync loop: pin users back to V2 (the plan shows addresses dragged
@@ -964,7 +973,7 @@ fn code_hash_drift_against_postgres() {
 /// identity. Plus the pin edge cases.
 #[test]
 fn down_and_reapply_against_postgres() {
-    use typemigrate::{DownTo, Runner, Target};
+    use typemigrate::{DownTo, PgRunner, Target};
 
     let Some(mut client) = connect_and_reset("tm_down") else {
         return;
@@ -976,13 +985,13 @@ fn down_and_reapply_against_postgres() {
         down: [UserV2],
     })
     .unwrap();
-    assert_eq!(Runner::new(&mut client).up(&graph).unwrap(), 2);
+    assert_eq!(PgRunner::new(&mut client).up(&graph).unwrap(), 2);
 
     // Pin users at V2: the split unwinds BOTH users and addresses (one
     // atomic step) — the drag-along and the projected frontier (addresses
     // absent) are visible before execution.
     {
-        let mut runner = Runner::new(&mut client);
+        let mut runner = PgRunner::new(&mut client);
         let plan = runner
             .plan_sync(&graph, &Target::heads().pin::<UserV2>())
             .unwrap();
@@ -1047,7 +1056,7 @@ fn down_and_reapply_against_postgres() {
     // (code_hash is not identity), so the dev loop "pin back, fix the code,
     // sync to heads" leaves a clean linear history.
     {
-        let mut runner = Runner::new(&mut client);
+        let mut runner = PgRunner::new(&mut client);
         let plan = runner.plan_sync(&graph, &Target::heads()).unwrap();
         assert!(plan.downs.is_empty());
         assert_eq!(plan.ups.len(), 1);
@@ -1055,7 +1064,7 @@ fn down_and_reapply_against_postgres() {
         let report = runner.run_sync(&graph, &plan).unwrap();
         assert_eq!((report.reverted, report.applied), (0, 1));
     }
-    assert_eq!(Runner::new(&mut client).up(&graph).unwrap(), 0);
+    assert_eq!(PgRunner::new(&mut client).up(&graph).unwrap(), 0);
     let count: i64 = client
         .query_one("SELECT count(*) FROM addresses", &[])
         .unwrap()
@@ -1075,7 +1084,7 @@ fn down_and_reapply_against_postgres() {
     );
 
     // Pin edge cases.
-    let mut runner = Runner::new(&mut client);
+    let mut runner = PgRunner::new(&mut client);
     // History-addressed revert survives: LastRun = the re-applied split.
     let plan = runner.plan_down(&graph, DownTo::LastRun).unwrap();
     assert_eq!(plan.entries.len(), 1);

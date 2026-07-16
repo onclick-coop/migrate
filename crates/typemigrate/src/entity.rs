@@ -102,6 +102,25 @@ where
     }
 }
 
+/// SQLite wire impls — the per-backend twin of the postgres pair above.
+impl<E: Entity> rusqlite::types::FromSql for Id<E>
+where
+    E::Raw: rusqlite::types::FromSql,
+{
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        E::Raw::column_result(value).map(Id)
+    }
+}
+
+impl<E: Entity> rusqlite::types::ToSql for Id<E>
+where
+    E::Raw: rusqlite::types::ToSql,
+{
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        self.0.to_sql()
+    }
+}
+
 impl<E: Entity> AsSqlKind for Id<E>
 where
     E::Raw: AsSqlKind,
