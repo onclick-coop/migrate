@@ -1,6 +1,6 @@
 [package]
 name = "typemigrate"
-description = "Type-safe Postgres migrations: versioned structs, trait-impl migrations, derived orchestration"
+description = "Type-safe database migrations (Postgres, SQLite, Cloudflare D1): versioned structs, trait-impl migrations, derived orchestration"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

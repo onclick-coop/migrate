@@ -8,7 +8,7 @@ edition = "2024"
 # NOTE: license chosen as the Rust-ecosystem default — confirm before any release.
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
-keywords = ["postgres", "migrations", "database", "schema", "type-safe"]
+keywords = ["migrations", "database", "postgres", "sqlite", "type-safe"]
 categories = ["database"]
 
 [workspace.dependencies]

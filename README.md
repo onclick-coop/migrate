@@ -1,11 +1,12 @@
 # typemigrate
 
-Type-safe Postgres migrations for Rust: tables are versioned structs,
-migrations are trait impls that transform rows in ordinary Rust, and **all
-orchestration is derived from the graph of impls — never declared**.
+Type-safe database migrations for Rust — **Postgres, SQLite, and Cloudflare
+D1** — where tables are versioned structs, migrations are trait impls that
+transform rows in ordinary Rust, and **all orchestration is derived from the
+graph of impls — never declared**.
 
 ```rust
-use typemigrate::{Entity, Id, IntoRows, Migrate, MigrationGraph, Runner, Table, migration};
+use typemigrate::{Database, Entity, Id, IntoRows, Migrate, Migrator, Postgres, Table, Up};
 
 struct Users;
 impl Entity for Users { type Raw = i64; }
@@ -20,6 +21,7 @@ struct UserV1 {
 }
 
 #[derive(Table)]
+#[generation(after = UserV1)]
 #[table = "users"]
 struct UserV2 {
     #[key]
@@ -28,7 +30,6 @@ struct UserV2 {
     display_name: String,
 }
 
-#[migration]                 // writing the impl IS the registration
 impl Migrate for UserV2 {
     type From = UserV1;
     type On = ();
@@ -37,17 +38,26 @@ impl Migrate for UserV2 {
     }
 }
 
-let graph = MigrationGraph::from_registry()?;   // validated before touching the DB
-Runner::new(&mut client).up(&graph)?;           // streamed, atomic per step
+struct AppDb;                // one nameable identity per database
+impl Database for AppDb {
+    type Backend = Postgres;
+    type Tables = (UserV2,);            // the declared frontier
+    type Migrations = (Up<UserV2>,);    // the manifest, as a type
+}
+// Database::VALID already ran the FULL graph rule set during cargo check.
+
+Migrator::<AppDb>::new(&mut client)?.up()?;     // streamed, atomic per step
 ```
 
 No SQL generation, no schema diffing, no migration files: a migration body is
 a pure Rust function over one row (or one joined group) at a time —
-unit-testable without a database — and the runner owns all streaming
-(server-side cursors in, binary `COPY` out, one transaction per atomic step,
-shadow tables + atomic swap). The cost model is deliberate: every step is a
-full-table rewrite, and `COPY` makes that an engineering fact (~200k rows/s
-written; a measured 28× over row-at-a-time inserts).
+unit-testable without a database — and the runner owns all streaming per
+backend (Postgres: server-side cursors in, binary `COPY` out; SQLite: keyset
+scans + prepared inserts; D1: chunked HTTP with an atomic batch swap), one
+transaction per atomic step, shadow tables + atomic swap. The cost model is
+deliberate: every step is a full-table rewrite, and `COPY` makes that an
+engineering fact (~200k rows/s written; a measured 28× over row-at-a-time
+inserts).
 
 ## The design principle
 
@@ -58,17 +68,19 @@ ceiling:
 | Guarantee | Enforced at | Mechanism |
 |---|---|---|
 | app code uses only live table shapes | compile | frontier-config gateway (module visibility) |
-| join keys exist, type-match, are unique | compile | column marker types, `Eq`, `Unique` evidence |
+| join keys exist, type-match, are unique | compile | column marker types, `Eq`, `Unique` evidence (composite keys join on marker *tuples*) |
+| FK-joined groups cannot have orphans | compile | `#[references]` evidence + `GroupedFk` — the orphan arm is statically deleted |
 | ids don't cross entities | compile | `Id<Users> ≠ Id<Books>` (same wire type) |
 | one producer per version struct | compile | trait coherence (`Migrate` is one impl per type) |
+| databases cannot be cross-wired | compile | `Migrator<Db>` — graph, frontier, prefix, and connection type all come from `Db` |
 | version-level migration cycles | `cargo check` | generation witness (checked local certificate) |
-| every graph rule (list style) | `cargo check` | `Database::VALID` — full validation in const eval, forced by `Migrator::new` |
+| every graph rule + frontier == heads | `cargo check` | `Database::VALID` — full validation in const eval, forced by `Migrator::new` |
 | every graph rule (registry style) | CI | `MigrationGraph::from_registry()` in a test |
-| declared frontier == database | runtime (startup) | `Runner::check_frontier` |
+| declared frontier == database | runtime (startup) | `Migrator::check_frontier` |
 | database reality (locks, swaps, ledger) | runtime | the runner |
 
 The "must NOT compile" half of every claim is pinned by a trybuild suite
-(20 compile-fail cases).
+(29 compile-fail cases).
 
 ## Feature tour
 
@@ -92,32 +104,48 @@ The "must NOT compile" half of every claim is pinned by a trybuild suite
   target) → an inspectable `SyncPlan` (what unwinds, what applies, projected
   end state) → `run_sync`. Deploying an old commit and syncing to *its*
   declaration is rollback.
-- **The frontier config.** One `pub use` block declares what's live; it
-  gates app code at compile time, is asserted against the graph's heads at
-  `cargo check` (manifest) or CI (registry), against the live database at
-  startup, and drives sync. One tuple, four consumers — it cannot go stale
-  quietly in any direction.
+- **The `Database` type.** One marker per database ties backend + declared
+  frontier + migration list + ledger prefix into a single identity: the
+  gateway aliases gate app code at compile time, `Database::VALID` asserts
+  the frontier against the graph's heads at `cargo check`,
+  `Migrator::check_frontier` asserts it against the live database at
+  startup, and `plan_sync_to_declared` drives sync from it. One declaration,
+  four consumers — it cannot go stale quietly in any direction. Multiple
+  databases in one application are distinct, non-mixable types.
+- **Three backends, one derive.** Postgres, SQLite (rusqlite, `STRICT`
+  tables), and Cloudflare D1 (the SQLite dialect over the REST API, swap
+  flushed as one atomic batch). Codecs are generic over the backend; user
+  code never changes.
+- **Per-column DDL with evidence.** `#[default(..)]` (Rust values, rendered
+  per backend, type-checked at `cargo check`), `#[unique]`, and
+  `#[references(Parent)]` each emit constraint + compile-time evidence from
+  one token. Composite `#[key]`s, `#[unique_index]`, and a type-safe
+  `TableIndexes` trait (declared indexes survive every rewrite; undeclared
+  ones die with the dropped table — declaration is the source of truth).
 - **Unopinionated about values.** Ids are ordinary fields; how you mint them
   is your business. The framework's opinions are about structure.
 
 ## Two registration styles
 
+- **Database** (`impl Database` with a type-level `Migrations` list — the
+  recommended path): a hand-kept list, in exchange for the *full rule set at
+  `cargo check`* (`Database::VALID`, unskippable), database identity, and
+  rustc-checked name collisions. Lists nest, so manifests scale by grouping.
 - **Registry** (`#[migration]` + `MigrationGraph::from_registry()`): nothing
-  can be forgotten — writing the impl is the registration. Graph rules run
-  in CI via a unit test.
-- **Database** (`impl Database` with a type-level `Migrations` list): a hand-kept list,
-  in exchange for the *full rule set at `cargo check`* and rustc-checked
-  name collisions. Also the fallback for targets without linker-section
-  support.
+  can be forgotten — writing the impl is the registration — and edited-
+  after-apply drift is detected by `code_hash`. Graph rules run in CI via a
+  unit test (the linker-section registry is invisible to const eval).
 
 Both feed the same graph, runner, and validation.
 
 ## Status
 
-Pre-1.0, Postgres-only (by design: transactional DDL is what makes the
-atomic-swap model work). v1 is feature-complete; see `PLAN.md` for the full
-design record — every decision, rejected alternative, and open question is
-written down there.
+Pre-1.0. Backends: Postgres, SQLite, and Cloudflare D1 (run migrations from
+a deploy machine against the REST API; D1's missing interactive transactions
+are absorbed by the crash model — shadow fills are restart-safe and the
+swap+ledger flushes as one atomic batch). See `PLAN.md` for the full design
+record — every decision, rejected alternative, and open question is written
+down there.
 
 Deliberate non-goals: SQL generation / schema diffing (the expressiveness of
 arbitrary Rust is the point), blessed id-generation patterns, loss policies
@@ -126,10 +154,11 @@ in the runner.
 ## Development
 
 ```bash
-# unit + graph tests (no database needed)
+# unit + graph tests, plus SQLite/D1 e2e suites (no services needed —
+# in-memory SQLite and a protocol-faithful fake D1 server)
 cargo test --workspace
 
-# end-to-end tests against a disposable Postgres
+# Postgres end-to-end tests against a disposable container
 docker run -d --rm --name typemigrate-pg -e POSTGRES_PASSWORD=typemigrate \
   -p 5433:5432 postgres:16-alpine
 TYPEMIGRATE_TEST_DB="postgres://postgres:typemigrate@localhost:5433/postgres" \
