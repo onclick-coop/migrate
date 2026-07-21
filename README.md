@@ -172,8 +172,13 @@ cargo run -p typemigrate --example playground -- reset
 cargo run -p typemigrate --example playground
 ```
 
-After a toolchain upgrade, re-bless the compile-fail suite with
-`TRYBUILD=overwrite cargo test -p typemigrate --test compile_fail`.
+The compile-fail suite's blessed stderr is toolchain-specific, so CI runs
+it as a separate job on a pinned toolchain (everything else tracks
+`@stable`); the `rust-src` component must be installed (without core's
+sources, rustc renders const panics differently). To upgrade the pin: bump
+it in `.github/workflows/ci.yml`, `rustup update` locally, re-bless with
+`TRYBUILD=overwrite cargo test -p typemigrate --test compile_fail`, and
+commit both together.
 
 ## License
 

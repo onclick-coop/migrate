@@ -36,13 +36,34 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # Includes the compile-fail suite (blessed stderr is toolchain-pinned:
-      # on toolchain bumps, re-bless with TRYBUILD=overwrite) and both
-      # live-Postgres end-to-end suites via the service container.
+      # Everything except the compile-fail suite (toolchain-sensitive; it
+      # gets its own pinned job below). Includes the SQLite/D1 suites and
+      # both live-Postgres end-to-end suites via the service container.
       - name: Test
         run: cargo test --workspace
         env:
           TYPEMIGRATE_TEST_DB: postgres://postgres:typemigrate@localhost:5433/postgres
+          TYPEMIGRATE_SKIP_TRYBUILD: 1
 
       - name: Playground compiles
         run: cargo build -p typemigrate --example playground
+
+  # The compile-fail suite compares rustc diagnostics against blessed stderr,
+  # which is toolchain-specific — so it runs on a PINNED toolchain where a
+  # new Rust release cannot produce false failures. Upgrade deliberately:
+  # bump this pin, `rustup update` locally to match, re-bless with
+  # TRYBUILD=overwrite, and commit both together. rust-src is required —
+  # without core's sources, rustc degrades E0080 panic-origin snippets to a
+  # bare note and every const fixture mismatches.
+  compile-fail:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compile-fail suite (pinned toolchain)
+        run: cargo test -p typemigrate --test compile_fail
