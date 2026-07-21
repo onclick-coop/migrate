@@ -102,6 +102,8 @@ where
     }
 }
 
+impl<E: Entity> crate::column::NonNull for Id<E> where E::Raw: crate::column::NonNull {}
+
 /// SQLite wire impls — the per-backend twin of the postgres pair above.
 impl<E: Entity> rusqlite::types::FromSql for Id<E>
 where

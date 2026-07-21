@@ -18,15 +18,85 @@ pub trait Column {
     const NAME: &'static str;
 }
 
-/// Compile-time evidence that a column's values are unique, emitted by
-/// `#[derive(Table)]` for `#[key]` and `#[unique]` fields (the same tokens
-/// that put PRIMARY KEY / UNIQUE in the DDL — the type-level promise and
-/// the database constraint share one source, so they can't drift apart in
-/// code; only a hand-created table missing its constraint can break it,
+/// One or more columns of one table, as a unit: a single marker, or a tuple
+/// of markers `(a, b)` for composite keys and joins. `SqlType` is the tuple
+/// of field types, so requiring two `ColumnSet`s to agree on it checks
+/// arity AND per-position types simultaneously.
+///
+/// Singles are emitted per marker by `#[derive(Table)]`; tuples come from
+/// the generic impls below. There is deliberately NO blanket
+/// `impl<C: Column> ColumnSet for C` — coherence must assume a downstream
+/// crate could implement `Column` for a tuple, so a blanket would conflict
+/// with the tuple impls (the recurring conservative-overlap wall; the
+/// derive-emits-per-marker pattern sidesteps it).
+///
+/// Composite components must be [`NonNull`]: keys are NOT NULL by
+/// definition, and it collapses the backends' keyset pagination to a
+/// single phase (row-value comparison against NULL never matches — the
+/// nullable single-column case already needs a two-phase walk, and N
+/// nullable components would go combinatorial).
+pub trait ColumnSet {
+    type Table: Table;
+    type SqlType;
+    const COLUMNS: &'static [&'static str];
+}
+
+/// Positive evidence that a field type has no NULL wire state (everything
+/// but `Option<T>`). A marker rather than a negative bound, because
+/// negative bounds don't exist; custom raw types opt in by implementing it.
+pub trait NonNull {}
+impl NonNull for bool {}
+impl NonNull for i32 {}
+impl NonNull for i64 {}
+impl NonNull for f64 {}
+impl NonNull for String {}
+
+macro_rules! column_set_tuples {
+    ($( ($($c:ident),+) ),+ $(,)?) => {$(
+        impl<C1: Column, $($c: Column<Table = C1::Table>),+> ColumnSet for (C1, $($c),+)
+        where
+            C1::SqlType: NonNull,
+            $($c::SqlType: NonNull,)+
+        {
+            type Table = C1::Table;
+            type SqlType = (C1::SqlType, $($c::SqlType),+);
+            const COLUMNS: &'static [&'static str] = &[C1::NAME, $($c::NAME),+];
+        }
+    )+};
+}
+column_set_tuples!((C2), (C2, C3), (C2, C3, C4));
+
+/// A marker TUPLE is unique iff it is its table's declared `#[key]` —
+/// witnessed by the `Keyed` impl the derive emits on the (local) struct.
+/// This rule lives here because the derive cannot emit `Unique` for a
+/// tuple downstream: tuples are ALWAYS foreign under the orphan rules
+/// (E0117), regardless of their components. Inverting the dependency —
+/// being the key GRANTS uniqueness — is also exactly what PRIMARY KEY
+/// means.
+macro_rules! keyed_tuple_unique {
+    ($( ($($c:ident),+) ),+ $(,)?) => {$(
+        impl<C1: Column, $($c: Column<Table = C1::Table>),+> Unique for (C1, $($c),+)
+        where
+            (C1, $($c),+): ColumnSet,
+            C1::Table: crate::table::Keyed<Key = (C1, $($c),+)>,
+        {
+        }
+    )+};
+}
+keyed_tuple_unique!((C2), (C2, C3), (C2, C3, C4));
+
+/// Compile-time evidence that a [`ColumnSet`]'s values are unique, emitted
+/// by `#[derive(Table)]` for `#[key]` and `#[unique]` fields (the same
+/// tokens that put PRIMARY KEY / UNIQUE in the DDL — the type-level promise
+/// and the database constraint share one source, so they can't drift apart
+/// in code; only a hand-created table missing its constraint can break it,
 /// which the runtime duplicate-driver check still catches as a backstop).
+/// A composite `#[key]` emits this for the marker TUPLE and deliberately
+/// not for its columns — neither column is unique alone, and false
+/// per-column evidence would silently break merge-join group boundaries.
 /// `#[unique]` requires a non-Option field: Postgres UNIQUE permits
 /// duplicate NULLs, which would hollow the evidence.
-pub trait Unique: Column {}
+pub trait Unique: ColumnSet {}
 
 /// Compile-time evidence that a column is a FOREIGN KEY into `Parent`'s
 /// key, emitted by `#[references(Parent)]` — the same token that puts the
@@ -36,11 +106,12 @@ pub trait Unique: Column {}
 /// unnecessary.
 pub trait References<Parent: crate::table::Keyed>: Column {}
 
-/// Equijoin between a driver column `L` and a child column `R`. The driver
-/// side must be [`Unique`]: duplicate driver keys make group semantics
-/// ambiguous (children can't be split), so joins on a non-unique driver
-/// column are rejected at compile time.
-/// (Composite keys as column tuples: anticipated, not v1.)
+/// Equijoin between a driver [`ColumnSet`] `L` and a child `ColumnSet` `R`
+/// — single markers or tuples of markers (`Eq<(pa, pb), (ca, cb)>` joins on
+/// two column pairs). The driver side must be [`Unique`]: duplicate driver
+/// keys make group semantics ambiguous (children can't be split), so joins
+/// on a non-unique driver are rejected at compile time — for a composite
+/// driver, the tuple must be the declared `#[key]`.
 pub struct Eq<L, R>(PhantomData<(L, R)>);
 
 /// Join declaration for a `Migrate::From` source: `()` for single sources,
@@ -54,12 +125,12 @@ pub struct Eq<L, R>(PhantomData<(L, R)>);
 /// `JoinSpec<Grouped<..>>` for `Eq<..>` have disjoint `Self` types, so the
 /// single-source impl can stay blanket.)
 pub trait JoinSpec<From> {
-    /// `(driver column, child column)` names; `None` for single sources.
-    fn columns() -> Option<(&'static str, &'static str)>;
+    /// `(driver columns, child columns)` names; `None` for single sources.
+    fn columns() -> Option<(&'static [&'static str], &'static [&'static str])>;
 }
 
 impl<T: Table> JoinSpec<T> for () {
-    fn columns() -> Option<(&'static str, &'static str)> {
+    fn columns() -> Option<(&'static [&'static str], &'static [&'static str])> {
         None
     }
 }
@@ -68,26 +139,28 @@ impl<A, B, L, R> JoinSpec<Grouped<A, B>> for Eq<L, R>
 where
     A: Table,
     B: Table,
-    L: Column<Table = A> + Unique,
-    R: Column<Table = B, SqlType = L::SqlType>,
+    L: ColumnSet<Table = A> + Unique,
+    R: ColumnSet<Table = B, SqlType = L::SqlType>,
 {
-    fn columns() -> Option<(&'static str, &'static str)> {
-        Some((L::NAME, R::NAME))
+    fn columns() -> Option<(&'static [&'static str], &'static [&'static str])> {
+        Some((L::COLUMNS, R::COLUMNS))
     }
 }
 
 /// The FK-backed join: the driver must be the parent's KEY (not just any
 /// unique column — the FOREIGN KEY references the key, so
 /// orphan-impossibility only holds against it), and the child column must
-/// carry [`References`] evidence.
+/// carry [`References`] evidence. Single-column keys only for now:
+/// composite FKs need a table-level constraint surface in `Schema` (queued
+/// with composite `#[references]`).
 impl<A, B, L, R> JoinSpec<GroupedFk<A, B>> for Eq<L, R>
 where
     A: Table + crate::table::Keyed<Key = L>,
     B: Table,
-    L: Column<Table = A>,
-    R: Column<Table = B, SqlType = L::SqlType> + References<A>,
+    L: Column<Table = A> + ColumnSet<Table = A>,
+    R: Column<Table = B, SqlType = <L as Column>::SqlType> + References<A> + ColumnSet<Table = B>,
 {
-    fn columns() -> Option<(&'static str, &'static str)> {
-        Some((L::NAME, R::NAME))
+    fn columns() -> Option<(&'static [&'static str], &'static [&'static str])> {
+        Some((<L as ColumnSet>::COLUMNS, <R as ColumnSet>::COLUMNS))
     }
 }

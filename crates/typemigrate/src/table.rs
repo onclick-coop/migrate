@@ -109,7 +109,15 @@ impl Schema {
     /// runner builds shadow tables as `<name>__next`).
     pub fn create_sql(&self, name: Option<&str>) -> String {
         let name = name.unwrap_or(self.table);
-        let columns = self
+        // A composite key renders as a table-level constraint; a single key
+        // stays inline.
+        let key_columns: Vec<&str> = self
+            .columns
+            .iter()
+            .filter(|c| c.primary_key)
+            .map(|c| c.name)
+            .collect();
+        let mut columns = self
             .columns
             .iter()
             .map(|c| {
@@ -117,7 +125,7 @@ impl Schema {
                 if !c.nullable {
                     def.push_str(" NOT NULL");
                 }
-                if c.primary_key {
+                if c.primary_key && key_columns.len() == 1 {
                     def.push_str(" PRIMARY KEY");
                 }
                 if c.unique {
@@ -132,8 +140,18 @@ impl Schema {
                 }
                 def
             })
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect::<Vec<_>>();
+        if key_columns.len() > 1 {
+            columns.push(format!(
+                "PRIMARY KEY ({})",
+                key_columns
+                    .iter()
+                    .map(|c| format!("\"{c}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        let columns = columns.join(", ");
         format!("CREATE TABLE \"{name}\" ({columns})")
     }
 }
@@ -234,9 +252,12 @@ pub trait Generation {
 ///
 /// [`Unique`]: crate::column::Unique
 pub trait Keyed: Table {
-    type Key: crate::column::Column<Table = Self> + crate::column::Unique;
-    /// This row's key value.
-    fn key(&self) -> &<Self::Key as crate::column::Column>::SqlType;
+    /// The designated key: a single column marker, or a tuple of markers
+    /// for a composite `#[key]`. No `Unique` bound — the dependency runs
+    /// the other way: being the declared key is what GRANTS a marker
+    /// tuple its `Unique` evidence (see the keyed-tuple rule in
+    /// `column.rs`; a bound here would be circular).
+    type Key: crate::column::ColumnSet<Table = Self>;
 }
 
 /// Maps a Rust field type to its DDL representation. `Option<T>` lifts any

@@ -160,6 +160,10 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
     };
 
+    let key_count = fields
+        .iter()
+        .filter(|f| f.attrs.iter().any(|a| a.path().is_ident("key")))
+        .count();
     let mut column_defs = Vec::new();
     let mut markers = Vec::new();
     let mut decoders = Vec::new();
@@ -276,9 +280,12 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 references: #references_tokens,
             }
         });
-        let unique_marker = (is_key || is_unique).then(|| {
-            // #[key]/#[unique] put the constraint in the DDL, so the column
-            // carries compile-time uniqueness evidence (Eq join drivers).
+        // A SINGLE #[key] (or #[unique]) makes the column unique; a
+        // composite key deliberately does NOT — no column of it is unique
+        // alone, and false per-column evidence would silently break
+        // merge-join group boundaries. The tuple's Unique is emitted with
+        // the Keyed impl instead.
+        let unique_marker = (is_unique || (is_key && key_count == 1)).then(|| {
             quote! { impl ::typemigrate::Unique for #field_ident {} }
         });
         let references_marker = references.as_ref().map(|parent| {
@@ -295,57 +302,80 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 type SqlType = #ty;
                 const NAME: &'static str = #column_name;
             }
+            // The single-column ColumnSet/KeyDecode, emitted per marker
+            // rather than blanketed over `Column` — coherence must assume a
+            // downstream tuple could implement Column, so a blanket would
+            // conflict with the crate's tuple impls.
+            impl ::typemigrate::ColumnSet for #field_ident {
+                type Table = #ident;
+                type SqlType = #ty;
+                const COLUMNS: &'static [&'static str] = &[#column_name];
+            }
+            impl<TmB: ::typemigrate::Backend> ::typemigrate::KeyDecode<TmB> for #field_ident
+            where
+                #ty: ::typemigrate::FromColumn<TmB>,
+            {
+                fn decode_key(
+                    row: &<TmB as ::typemigrate::Backend>::Row<'_>,
+                ) -> ::std::result::Result<#ty, ::typemigrate::MigrateError> {
+                    <#ty as ::typemigrate::FromColumn<TmB>>::from_column(row, #column_name)
+                }
+            }
             #unique_marker
             #references_marker
         });
     }
 
-    // Composite primary keys are not supported yet: two #[key] fields would
-    // emit invalid DDL (two PRIMARY KEY clauses) and — worse — per-column
-    // `Unique` evidence that the database does not actually enforce (in a
-    // composite key no single column is unique), which would let unsound
-    // joins compile.
     let key_fields: Vec<_> = fields
         .iter()
         .filter(|f| f.attrs.iter().any(|a| a.path().is_ident("key")))
         .collect();
-    if key_fields.len() > 1 {
-        return Err(syn::Error::new_spanned(
-            key_fields[1],
-            "composite primary keys are not supported yet: only one #[key] field is allowed \
-             (per-column uniqueness evidence would be unsound)",
-        ));
-    }
     // A nullable key would emit a nullable column that Postgres silently
     // forces NOT NULL under PRIMARY KEY — the struct could then hold a None
-    // the database refuses at write time.
-    if let Some(f) = key_fields.first()
-        && is_option(&f.ty)
-    {
-        return Err(syn::Error::new_spanned(
-            &f.ty,
-            "#[key] fields cannot be Option: a primary key is NOT NULL",
-        ));
+    // the database refuses at write time. (For composite keys this is also
+    // what licenses the NonNull bound on the marker tuple.)
+    for f in &key_fields {
+        if is_option(&f.ty) {
+            return Err(syn::Error::new_spanned(
+                &f.ty,
+                "#[key] fields cannot be Option: a primary key is NOT NULL",
+            ));
+        }
     }
 
     let marker_mod = format_ident!("{}", to_snake_case(&ident.to_string()));
     let vis = &input.vis;
 
-    // The designated-key trait: `Key: Unique` makes "the primary key must be
-    // one of the unique columns" a bound, and the associated type makes
-    // "exactly one" structural.
-    let keyed_impl = key_fields.first().map(|f| {
-        let key_ident = f.ident.as_ref().expect("named field");
-        let key_ty = &f.ty;
-        quote! {
-            impl ::typemigrate::Keyed for #ident {
-                type Key = #marker_mod::#key_ident;
-                fn key(&self) -> &#key_ty {
-                    &self.#key_ident
+    // The designated-key trait: `Key: ColumnSet + Unique` makes "the key is
+    // a unique column set" structural. A composite key's `Key` is the tuple
+    // of markers, whose Unique evidence is emitted HERE (the tuple is
+    // unique; its columns are not).
+    let keyed_impl = match key_fields.len() {
+        0 => None,
+        1 => {
+            let key_ident = key_fields[0].ident.as_ref().expect("named field");
+            Some(quote! {
+                impl ::typemigrate::Keyed for #ident {
+                    type Key = #marker_mod::#key_ident;
                 }
-            }
+            })
         }
-    });
+        _ => {
+            let key_idents: Vec<_> = key_fields
+                .iter()
+                .map(|f| f.ident.as_ref().expect("named field"))
+                .collect();
+            // The tuple's Unique evidence comes from the crate's
+            // keyed-tuple rule (tuples are always foreign under the orphan
+            // rules, so it cannot be emitted here) — the Keyed impl below
+            // IS the witness.
+            Some(quote! {
+                impl ::typemigrate::Keyed for #ident {
+                    type Key = (#(#marker_mod::#key_idents),*);
+                }
+            })
+        }
+    };
 
     Ok(quote! {
         #generation_impl

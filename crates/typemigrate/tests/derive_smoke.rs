@@ -108,14 +108,12 @@ fn derive_marks_key_columns_unique() {
 #[test]
 fn derive_emits_keyed_impl() {
     use typemigrate::Keyed;
-    // The designated key is typed: Key names the marker, key() reads the row.
+    // The designated key is typed: Key names the marker (type-level only —
+    // fn key() was removed when composite keys made "a reference to the key
+    // value" unrepresentable for tuples the struct doesn't store).
     assert_eq!(<<Country as Keyed>::Key as Column>::NAME, "id");
-    let row = Country {
-        id: Id(42),
-        name: "Erewhon".into(),
-        motto: None,
-    };
-    assert_eq!(row.key(), &Id(42));
+    fn assert_key<T: typemigrate::Keyed<Key = K>, K>() {}
+    assert_key::<Country, country::id>();
 }
 
 mod nested {

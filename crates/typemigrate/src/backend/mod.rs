@@ -36,13 +36,15 @@ pub enum Arg<'a> {
     I64(i64),
 }
 
-/// Key ordering for a merge-join scan. `is_text` lets a backend pick a
-/// collation matching Rust's byte-order `Ord` on `String` (Postgres:
-/// `COLLATE "C"`; SQLite: BINARY is already the default).
-#[derive(Debug, Clone, Copy)]
-pub struct ScanKey<'a> {
-    pub column: &'a str,
-    pub is_text: bool,
+/// Key ordering for a merge-join scan: one or more columns, in join-key
+/// order. `is_text` lets a backend pick a collation matching Rust's
+/// byte-order `Ord` on `String` (Postgres: `COLLATE "C"`; SQLite: BINARY is
+/// already the default). Multi-column keys are guaranteed non-null by the
+/// `NonNull` bound on composite `ColumnSet`s, so backends may keyset over
+/// them in a single phase.
+#[derive(Debug, Clone)]
+pub struct ScanKey {
+    pub columns: Vec<(&'static str, bool)>,
 }
 
 /// A database backend. All methods are associated functions over explicit
@@ -98,7 +100,7 @@ pub trait Backend: Sized + 'static {
     fn open_scan(
         cx: &mut Self::Cx<'_>,
         table: &str,
-        key: Option<&ScanKey<'_>>,
+        key: Option<&ScanKey>,
         tag: &str,
     ) -> Result<Self::Scan, MigrateError>;
     /// Deliver the next chunk of rows to `f`, returning how many. Contract:

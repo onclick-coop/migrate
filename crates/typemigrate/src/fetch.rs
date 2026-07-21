@@ -5,9 +5,9 @@
 use std::collections::VecDeque;
 
 use crate::backend::{Backend, ScanKey};
-use crate::column::{Column, Eq, JoinSpec, References, Unique};
+use crate::column::{Column, ColumnSet, Eq, JoinSpec, References, Unique};
 use crate::error::MigrateError;
-use crate::row::{FromColumn, FromRow};
+use crate::row::{FromRow, KeyDecode};
 use crate::source::{Grouped, GroupedFk};
 use crate::table::{Keyed, SqlKind, Table};
 
@@ -31,12 +31,20 @@ pub trait Fetch<B: Backend, From>: JoinSpec<From> {
     fn close(stream: Self::Stream, cx: &mut B::Cx<'_>) -> Result<(), MigrateError>;
 }
 
-fn scan_key<T: Table>(column: &str) -> ScanKey<'_> {
-    let is_text = T::schema()
-        .columns
-        .iter()
-        .any(|c| c.name == column && c.kind == SqlKind::Text);
-    ScanKey { column, is_text }
+fn scan_key<T: Table>(columns: &'static [&'static str]) -> ScanKey {
+    let schema = T::schema();
+    ScanKey {
+        columns: columns
+            .iter()
+            .map(|&name| {
+                let is_text = schema
+                    .columns
+                    .iter()
+                    .any(|c| c.name == name && c.kind == SqlKind::Text);
+                (name, is_text)
+            })
+            .collect(),
+    }
 }
 
 /// Open scan over a single source table.
@@ -78,8 +86,8 @@ pub struct GroupedStream<B: Backend, K, A, C> {
 fn open_grouped<B, K, A, C>(
     cx: &mut B::Cx<'_>,
     tag: &str,
-    left_col: &str,
-    right_col: &str,
+    left: &'static [&'static str],
+    right: &'static [&'static str],
 ) -> Result<GroupedStream<B, K, A, C>, MigrateError>
 where
     B: Backend,
@@ -87,16 +95,11 @@ where
     C: Table,
 {
     Ok(GroupedStream {
-        scan_a: B::open_scan(
-            cx,
-            A::NAME,
-            Some(&scan_key::<A>(left_col)),
-            &format!("{tag}_a"),
-        )?,
+        scan_a: B::open_scan(cx, A::NAME, Some(&scan_key::<A>(left)), &format!("{tag}_a"))?,
         scan_b: B::open_scan(
             cx,
             C::NAME,
-            Some(&scan_key::<C>(right_col)),
+            Some(&scan_key::<C>(right)),
             &format!("{tag}_b"),
         )?,
         buf_a: VecDeque::new(),
@@ -124,31 +127,29 @@ fn close_grouped<B: Backend, K, A, C>(
 /// NULL keys: `Option<K>` keys compare `None == None`, so rows with NULL keys
 /// form one group (GROUP BY semantics), unlike a SQL join where NULL matches
 /// nothing. Grouping — not joining — is the declared semantic of `Grouped`.
-fn next_grouped<B, K, A, C>(
-    stream: &mut GroupedStream<B, K, A, C>,
+fn next_grouped<B, L, R, A, C>(
+    stream: &mut GroupedStream<B, L::SqlType, A, C>,
     cx: &mut B::Cx<'_>,
-    left_col: &str,
-    right_col: &str,
 ) -> Result<Vec<Grouped<A, C>>, MigrateError>
 where
     B: Backend,
-    K: Ord + Clone + FromColumn<B>,
+    L: KeyDecode<B>,
+    R: KeyDecode<B> + ColumnSet<SqlType = L::SqlType>,
+    L::SqlType: Ord + Clone,
     A: Table + FromRow<B>,
     C: Table + FromRow<B>,
 {
     let mut groups = Vec::new();
     while groups.len() < GROUP_CHUNK {
-        refill::<B, K, A>(
+        refill::<B, L, A>(
             cx,
             &mut stream.scan_a,
-            left_col,
             &mut stream.buf_a,
             &mut stream.a_done,
         )?;
-        refill::<B, K, C>(
+        refill::<B, R, C>(
             cx,
             &mut stream.scan_b,
-            right_col,
             &mut stream.buf_b,
             &mut stream.b_done,
         )?;
@@ -157,10 +158,9 @@ where
         match (a_key, b_key) {
             (None, None) => break,
             (a_key, Some(bk)) if a_key.as_ref().is_none_or(|ak| bk < *ak) => {
-                let orphans = take_matching::<B, K, C>(
+                let orphans = take_matching::<B, R, C>(
                     cx,
                     &mut stream.scan_b,
-                    right_col,
                     &mut stream.buf_b,
                     &mut stream.b_done,
                     &bk,
@@ -169,28 +169,27 @@ where
             }
             (Some(ak), _) => {
                 let (_, driver) = stream.buf_a.pop_front().expect("peeked above");
-                refill::<B, K, A>(
+                refill::<B, L, A>(
                     cx,
                     &mut stream.scan_a,
-                    left_col,
                     &mut stream.buf_a,
                     &mut stream.a_done,
                 )?;
                 if stream.buf_a.front().is_some_and(|(k, _)| *k == ak) {
-                    // Should be impossible: Eq requires the driver column to
-                    // be Unique, whose DDL constraint the DB enforces. Hitting
-                    // this means the physical table drifted from its version
-                    // struct (e.g. hand-created without the PK constraint).
+                    // Should be impossible: Eq requires the driver column set
+                    // to be Unique, whose DDL constraint the DB enforces.
+                    // Hitting this means the physical table drifted from its
+                    // version struct (e.g. hand-created without the PK).
                     return Err(MigrateError::new(format!(
-                        "duplicate driver join key in \"{}\".\"{left_col}\" — the column is \
+                        "duplicate driver join key in \"{}\" ({}) — the column set is \
                          declared unique but the table's constraint is missing (schema drift?)",
-                        A::NAME
+                        A::NAME,
+                        L::COLUMNS.join(", ")
                     )));
                 }
-                let children = take_matching::<B, K, C>(
+                let children = take_matching::<B, R, C>(
                     cx,
                     &mut stream.scan_b,
-                    right_col,
                     &mut stream.buf_b,
                     &mut stream.b_done,
                     &ak,
@@ -203,23 +202,22 @@ where
     Ok(groups)
 }
 
-fn refill<B, K, T>(
+fn refill<B, S, T>(
     cx: &mut B::Cx<'_>,
     scan: &mut B::Scan,
-    key_col: &str,
-    buf: &mut VecDeque<(K, T)>,
+    buf: &mut VecDeque<(S::SqlType, T)>,
     done: &mut bool,
 ) -> Result<(), MigrateError>
 where
     B: Backend,
-    K: FromColumn<B>,
+    S: KeyDecode<B>,
     T: FromRow<B>,
 {
     if *done || !buf.is_empty() {
         return Ok(());
     }
     let delivered = B::scan_chunk(cx, scan, &mut |row| {
-        let key = K::from_column(row, key_col)?;
+        let key = S::decode_key(row)?;
         buf.push_back((key, T::from_row(row)?));
         Ok(())
     })?;
@@ -231,17 +229,17 @@ where
 
 /// Drain every buffered row whose key equals `key`, refilling across fetch
 /// boundaries so a group may span any number of chunks.
-fn take_matching<B, K, T>(
+fn take_matching<B, S, T>(
     cx: &mut B::Cx<'_>,
     scan: &mut B::Scan,
-    key_col: &str,
-    buf: &mut VecDeque<(K, T)>,
+    buf: &mut VecDeque<(S::SqlType, T)>,
     done: &mut bool,
-    key: &K,
+    key: &S::SqlType,
 ) -> Result<Vec<T>, MigrateError>
 where
     B: Backend,
-    K: Ord + FromColumn<B>,
+    S: KeyDecode<B>,
+    S::SqlType: Ord,
     T: FromRow<B>,
 {
     let mut out = Vec::new();
@@ -254,7 +252,7 @@ where
                 return Ok(out);
             }
         }
-        refill::<B, K, T>(cx, scan, key_col, buf, done)?;
+        refill::<B, S, T>(cx, scan, buf, done)?;
         if buf.is_empty() {
             return Ok(out);
         }
@@ -266,19 +264,19 @@ where
     B: Backend,
     A: Table + FromRow<B>,
     C: Table + FromRow<B>,
-    L: Column<Table = A> + Unique,
-    R: Column<Table = C, SqlType = L::SqlType>,
-    L::SqlType: Ord + Clone + FromColumn<B>,
+    L: ColumnSet<Table = A> + Unique + KeyDecode<B>,
+    R: ColumnSet<Table = C, SqlType = L::SqlType> + KeyDecode<B>,
+    L::SqlType: Ord + Clone,
 {
     type Stream = GroupedStream<B, L::SqlType, A, C>;
     fn open(cx: &mut B::Cx<'_>, tag: &str) -> Result<Self::Stream, MigrateError> {
-        open_grouped::<B, L::SqlType, A, C>(cx, tag, L::NAME, R::NAME)
+        open_grouped::<B, L::SqlType, A, C>(cx, tag, L::COLUMNS, R::COLUMNS)
     }
     fn next_chunk(
         stream: &mut Self::Stream,
         cx: &mut B::Cx<'_>,
     ) -> Result<Vec<Grouped<A, C>>, MigrateError> {
-        next_grouped(stream, cx, L::NAME, R::NAME)
+        next_grouped::<B, L, R, A, C>(stream, cx)
     }
     fn close(stream: Self::Stream, cx: &mut B::Cx<'_>) -> Result<(), MigrateError> {
         close_grouped(stream, cx)
@@ -293,19 +291,27 @@ where
     B: Backend,
     A: Table + FromRow<B> + Keyed<Key = L>,
     C: Table + FromRow<B>,
-    L: Column<Table = A>,
-    R: Column<Table = C, SqlType = L::SqlType> + References<A>,
-    L::SqlType: Ord + Clone + FromColumn<B>,
+    L: Column<Table = A> + KeyDecode<B> + ColumnSet<Table = A>,
+    R: Column<Table = C, SqlType = <L as Column>::SqlType>
+        + References<A>
+        + KeyDecode<B>
+        + ColumnSet<Table = C, SqlType = <L as ColumnSet>::SqlType>,
+    <L as ColumnSet>::SqlType: Ord + Clone,
 {
-    type Stream = GroupedStream<B, L::SqlType, A, C>;
+    type Stream = GroupedStream<B, <L as ColumnSet>::SqlType, A, C>;
     fn open(cx: &mut B::Cx<'_>, tag: &str) -> Result<Self::Stream, MigrateError> {
-        open_grouped::<B, L::SqlType, A, C>(cx, tag, L::NAME, R::NAME)
+        open_grouped::<B, <L as ColumnSet>::SqlType, A, C>(
+            cx,
+            tag,
+            <L as ColumnSet>::COLUMNS,
+            <R as ColumnSet>::COLUMNS,
+        )
     }
     fn next_chunk(
         stream: &mut Self::Stream,
         cx: &mut B::Cx<'_>,
     ) -> Result<Vec<GroupedFk<A, C>>, MigrateError> {
-        let groups = next_grouped(stream, cx, L::NAME, R::NAME)?;
+        let groups = next_grouped::<B, L, R, A, C>(stream, cx)?;
         let mut out = Vec::with_capacity(groups.len());
         for group in groups {
             match group {

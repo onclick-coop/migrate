@@ -4,6 +4,7 @@
 //! [`ToColumn`] blanket.
 
 use crate::backend::Backend;
+use crate::column::{Column, ColumnSet};
 use crate::error::MigrateError;
 use crate::table::Table;
 
@@ -26,3 +27,32 @@ pub trait FromRow<B: Backend>: Sized {
 pub trait ToRow<B: Backend>: Table {
     fn bind_row<'s>(&'s self, writer: &mut B::RowWriter<'s>) -> Result<(), MigrateError>;
 }
+
+/// Decode a [`ColumnSet`]'s value out of a backend row — the runtime half
+/// of a join key. Emitted per marker by `#[derive(Table)]` as one impl
+/// generic over every backend (the `FromRow` pattern); tuples compose
+/// componentwise via the generic impls below. No blanket over
+/// `C: Column` — the same coherence wall as `ColumnSet` itself.
+pub trait KeyDecode<B: Backend>: ColumnSet {
+    fn decode_key(row: &B::Row<'_>) -> Result<Self::SqlType, MigrateError>;
+}
+
+macro_rules! key_decode_tuples {
+    ($( ($($c:ident),+) ),+ $(,)?) => {$(
+        impl<B: Backend, C1: Column, $($c: Column<Table = C1::Table>),+> KeyDecode<B>
+            for (C1, $($c),+)
+        where
+            (C1, $($c),+): ColumnSet<SqlType = (C1::SqlType, $($c::SqlType),+)>,
+            C1::SqlType: FromColumn<B>,
+            $($c::SqlType: FromColumn<B>,)+
+        {
+            fn decode_key(row: &B::Row<'_>) -> Result<Self::SqlType, MigrateError> {
+                Ok((
+                    C1::SqlType::from_column(row, C1::NAME)?,
+                    $($c::SqlType::from_column(row, $c::NAME)?),+
+                ))
+            }
+        }
+    )+};
+}
+key_decode_tuples!((C2), (C2, C3), (C2, C3, C4));

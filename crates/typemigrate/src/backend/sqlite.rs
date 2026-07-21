@@ -100,12 +100,14 @@ pub(crate) fn default_sql(default: ColumnDefault) -> String {
     }
 }
 
-/// Keyset scan state. Unkeyed scans walk rowid; keyed scans walk NULL keys
-/// first (by rowid), then `(key, rowid)` with the key held as a dynamic
-/// [`Value`] — the backend needs no knowledge of the Rust key type.
+/// Keyset scan state. Unkeyed scans walk rowid; single-column keyed scans
+/// walk NULL keys first (by rowid), then `(key, rowid)`; composite keys
+/// (non-null by construction) keyset in a single phase over
+/// `(k1, .., kn, rowid)`. Keys are held as dynamic [`Value`]s — the backend
+/// needs no knowledge of the Rust key types.
 pub struct SqliteScan {
     table: String,
-    key: Option<String>,
+    keys: Vec<String>,
     state: ScanState,
 }
 
@@ -113,6 +115,7 @@ enum ScanState {
     Rowid { last: Option<i64> },
     NullKeys { last: Option<i64> },
     Keyed { last: Option<(Value, i64)> },
+    Multi { last: Option<(Vec<Value>, i64)> },
     Done,
 }
 
@@ -207,15 +210,18 @@ impl Backend for Sqlite {
     fn open_scan(
         _cx: &mut Self::Cx<'_>,
         table: &str,
-        key: Option<&ScanKey<'_>>,
+        key: Option<&ScanKey>,
         _tag: &str,
     ) -> Result<Self::Scan, MigrateError> {
         Ok(SqliteScan {
             table: table.to_string(),
-            key: key.map(|k| k.column.to_string()),
+            keys: key
+                .map(|k| k.columns.iter().map(|(n, _)| n.to_string()).collect())
+                .unwrap_or_default(),
             state: match key {
-                Some(_) => ScanState::NullKeys { last: None },
                 None => ScanState::Rowid { last: None },
+                Some(k) if k.columns.len() == 1 => ScanState::NullKeys { last: None },
+                Some(_) => ScanState::Multi { last: None },
             },
         })
     }
@@ -228,13 +234,12 @@ impl Backend for Sqlite {
         // Phases may come up empty without the scan being exhausted; loop
         // until at least one row is delivered or the scan is truly done.
         loop {
-            let (sql, binds): (String, Vec<Value>) = match (&scan.state, &scan.key) {
-                (ScanState::Done, _) => return Ok(0),
-                (ScanState::Rowid { last }, _) => {
+            let key = scan.keys.first().cloned().unwrap_or_default();
+            let (sql, binds): (String, Vec<Value>) = match &scan.state {
+                ScanState::Done => return Ok(0),
+                ScanState::Rowid { last } => {
                     let cond = match last {
-                        Some(r) => {
-                            format!("WHERE rowid > {r} ")
-                        }
+                        Some(r) => format!("WHERE rowid > {r} "),
                         None => String::new(),
                     };
                     (
@@ -246,7 +251,7 @@ impl Backend for Sqlite {
                         vec![],
                     )
                 }
-                (ScanState::NullKeys { last }, Some(key)) => {
+                ScanState::NullKeys { last } => {
                     let cond = match last {
                         Some(r) => format!("AND rowid > {r} "),
                         None => String::new(),
@@ -261,7 +266,7 @@ impl Backend for Sqlite {
                         vec![],
                     )
                 }
-                (ScanState::Keyed { last }, Some(key)) => match last {
+                ScanState::Keyed { last } => match last {
                     Some((value, rowid)) => (
                         format!(
                             "SELECT rowid AS __tm_rowid, * FROM \"{}\" \
@@ -281,8 +286,38 @@ impl Backend for Sqlite {
                         vec![],
                     ),
                 },
-                (ScanState::NullKeys { .. }, None) | (ScanState::Keyed { .. }, None) => {
-                    unreachable!("keyed states only arise for keyed scans")
+                ScanState::Multi { last } => {
+                    let cols = scan
+                        .keys
+                        .iter()
+                        .map(|k| format!("\"{k}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    match last {
+                        Some((values, rowid)) => {
+                            let marks = (1..=values.len())
+                                .map(|i| format!("?{i}"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            (
+                                format!(
+                                    "SELECT rowid AS __tm_rowid, * FROM \"{}\" \
+                                     WHERE ({cols}, rowid) > ({marks}, {rowid}) \
+                                     ORDER BY {cols}, rowid LIMIT {FETCH_CHUNK}",
+                                    scan.table
+                                ),
+                                values.clone(),
+                            )
+                        }
+                        None => (
+                            format!(
+                                "SELECT rowid AS __tm_rowid, * FROM \"{}\" \
+                                 ORDER BY {cols}, rowid LIMIT {FETCH_CHUNK}",
+                                scan.table
+                            ),
+                            vec![],
+                        ),
+                    }
                 }
             };
 
@@ -295,10 +330,19 @@ impl Backend for Sqlite {
             let mut count = 0usize;
             let mut last_rowid = 0i64;
             let mut last_key: Option<Value> = None;
+            let mut last_keys: Vec<Value> = Vec::new();
             while let Some(row) = rows.next()? {
                 last_rowid = row.get("__tm_rowid")?;
-                if let (ScanState::Keyed { .. }, Some(key)) = (&scan.state, &scan.key) {
-                    last_key = Some(row.get(key.as_str())?);
+                match &scan.state {
+                    ScanState::Keyed { .. } => last_key = Some(row.get(key.as_str())?),
+                    ScanState::Multi { .. } => {
+                        last_keys = scan
+                            .keys
+                            .iter()
+                            .map(|k| row.get(k.as_str()))
+                            .collect::<Result<_, _>>()?;
+                    }
+                    _ => {}
                 }
                 f(row)?;
                 count += 1;
@@ -322,6 +366,10 @@ impl Backend for Sqlite {
                     last: Some((last_key.expect("full chunk has a last key"), last_rowid)),
                 },
                 (ScanState::Keyed { .. }, _) => ScanState::Done,
+                (ScanState::Multi { .. }, n) if n == FETCH_CHUNK => ScanState::Multi {
+                    last: Some((last_keys, last_rowid)),
+                },
+                (ScanState::Multi { .. }, _) => ScanState::Done,
                 (ScanState::Done, _) => ScanState::Done,
             };
 
@@ -400,7 +448,13 @@ pub(crate) fn create_table_sql(
     shadow_refs: &[&str],
 ) -> String {
     let name = name.unwrap_or(schema.table);
-    let columns = schema
+    let key_columns: Vec<&str> = schema
+        .columns
+        .iter()
+        .filter(|c| c.primary_key)
+        .map(|c| c.name)
+        .collect();
+    let mut columns = schema
         .columns
         .iter()
         .map(|c| {
@@ -408,7 +462,7 @@ pub(crate) fn create_table_sql(
             if !c.nullable {
                 def.push_str(" NOT NULL");
             }
-            if c.primary_key {
+            if c.primary_key && key_columns.len() == 1 {
                 def.push_str(" PRIMARY KEY");
             }
             if c.unique {
@@ -428,8 +482,18 @@ pub(crate) fn create_table_sql(
             }
             def
         })
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect::<Vec<_>>();
+    if key_columns.len() > 1 {
+        columns.push(format!(
+            "PRIMARY KEY ({})",
+            key_columns
+                .iter()
+                .map(|c| format!("\"{c}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let columns = columns.join(", ");
     format!("CREATE TABLE \"{name}\" ({columns}) STRICT")
 }
 

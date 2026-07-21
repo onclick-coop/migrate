@@ -1,0 +1,14 @@
+error[E0271]: type mismatch resolving `<(region, org_id) as ColumnSet>::SqlType == (i64, String)`
+  --> tests/compile_fail/composite_type_mismatch.rs:40:15
+   |
+40 |     type On = Eq<(member_v1::org_id, member_v1::region), (visit::region, visit::org_id)>;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `(i64, String)`, found `(String, i64)`
+   |
+   = note: expected tuple `(i64, String)`
+              found tuple `(String, i64)`
+   = note: required for `typemigrate::Eq<(member_v1::org_id, member_v1::region), (visit::region, visit::org_id)>` to implement `JoinSpec<Grouped<MemberV1, Visit>>`
+note: required by a bound in `typemigrate::Migrate::On`
+  --> src/migrate.rs
+   |
+   |     type On: JoinSpec<Self::From>;
+   |              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Migrate::On`

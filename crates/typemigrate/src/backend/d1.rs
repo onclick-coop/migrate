@@ -332,11 +332,12 @@ fn inline_args(sql: &str, args: &[Arg<'_>]) -> String {
     out
 }
 
-/// Keyset scan state — same phase machine as the native SQLite backend,
+/// Keyset scan state — same phase machine as the native SQLite backend
+/// (single-phase for composite keys, which are non-null by construction),
 /// with resume keys inlined as literals.
 pub struct D1Scan {
     table: String,
-    key: Option<String>,
+    keys: Vec<String>,
     state: D1ScanState,
 }
 
@@ -344,6 +345,7 @@ enum D1ScanState {
     Rowid { last: Option<i64> },
     NullKeys { last: Option<i64> },
     Keyed { last: Option<(D1Value, i64)> },
+    Multi { last: Option<(Vec<D1Value>, i64)> },
     Done,
 }
 
@@ -480,15 +482,18 @@ impl Backend for D1 {
     fn open_scan(
         _cx: &mut Self::Cx<'_>,
         table: &str,
-        key: Option<&ScanKey<'_>>,
+        key: Option<&ScanKey>,
         _tag: &str,
     ) -> Result<Self::Scan, MigrateError> {
         Ok(D1Scan {
             table: table.to_string(),
-            key: key.map(|k| k.column.to_string()),
+            keys: key
+                .map(|k| k.columns.iter().map(|(n, _)| n.to_string()).collect())
+                .unwrap_or_default(),
             state: match key {
-                Some(_) => D1ScanState::NullKeys { last: None },
                 None => D1ScanState::Rowid { last: None },
+                Some(k) if k.columns.len() == 1 => D1ScanState::NullKeys { last: None },
+                Some(_) => D1ScanState::Multi { last: None },
             },
         })
     }
@@ -499,9 +504,10 @@ impl Backend for D1 {
         f: &mut dyn FnMut(&Self::Row<'_>) -> Result<(), MigrateError>,
     ) -> Result<usize, MigrateError> {
         loop {
-            let sql = match (&scan.state, &scan.key) {
-                (D1ScanState::Done, _) => return Ok(0),
-                (D1ScanState::Rowid { last }, _) => {
+            let key = scan.keys.first().cloned().unwrap_or_default();
+            let sql = match &scan.state {
+                D1ScanState::Done => return Ok(0),
+                D1ScanState::Rowid { last } => {
                     let cond = match last {
                         Some(r) => format!("WHERE rowid > {r} "),
                         None => String::new(),
@@ -512,7 +518,7 @@ impl Backend for D1 {
                         scan.table
                     )
                 }
-                (D1ScanState::NullKeys { last }, Some(key)) => {
+                D1ScanState::NullKeys { last } => {
                     let cond = match last {
                         Some(r) => format!("AND rowid > {r} "),
                         None => String::new(),
@@ -524,7 +530,7 @@ impl Backend for D1 {
                         scan.table
                     )
                 }
-                (D1ScanState::Keyed { last }, Some(key)) => match last {
+                D1ScanState::Keyed { last } => match last {
                     Some((value, rowid)) => format!(
                         "SELECT rowid AS __tm_rowid, * FROM \"{}\" \
                          WHERE \"{key}\" IS NOT NULL AND (\"{key}\", rowid) > ({}, {rowid}) \
@@ -539,8 +545,33 @@ impl Backend for D1 {
                         scan.table
                     ),
                 },
-                (D1ScanState::NullKeys { .. }, None) | (D1ScanState::Keyed { .. }, None) => {
-                    unreachable!("keyed states only arise for keyed scans")
+                D1ScanState::Multi { last } => {
+                    let cols = scan
+                        .keys
+                        .iter()
+                        .map(|k| format!("\"{k}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    match last {
+                        Some((values, rowid)) => {
+                            let literals = values
+                                .iter()
+                                .map(D1Value::literal)
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!(
+                                "SELECT rowid AS __tm_rowid, * FROM \"{}\" \
+                                 WHERE ({cols}, rowid) > ({literals}, {rowid}) \
+                                 ORDER BY {cols}, rowid LIMIT {FETCH_CHUNK}",
+                                scan.table
+                            )
+                        }
+                        None => format!(
+                            "SELECT rowid AS __tm_rowid, * FROM \"{}\" \
+                             ORDER BY {cols}, rowid LIMIT {FETCH_CHUNK}",
+                            scan.table
+                        ),
+                    }
                 }
             };
 
@@ -549,14 +580,25 @@ impl Backend for D1 {
             let count = rows.len();
             let mut last_rowid = 0i64;
             let mut last_key = D1Value::Null;
+            let mut last_keys: Vec<D1Value> = Vec::new();
             for row in &rows {
                 last_rowid = row
                     .get("__tm_rowid")
                     .and_then(Json::as_i64)
                     .ok_or_else(|| MigrateError::new("D1 row missing __tm_rowid"))?;
-                if let (D1ScanState::Keyed { .. }, Some(key)) = (&scan.state, &scan.key) {
-                    let cell = row.get(key.as_str()).unwrap_or(&Json::Null);
-                    last_key = D1Value::from_json(cell)?;
+                match &scan.state {
+                    D1ScanState::Keyed { .. } => {
+                        let cell = row.get(key.as_str()).unwrap_or(&Json::Null);
+                        last_key = D1Value::from_json(cell)?;
+                    }
+                    D1ScanState::Multi { .. } => {
+                        last_keys = scan
+                            .keys
+                            .iter()
+                            .map(|k| D1Value::from_json(row.get(k.as_str()).unwrap_or(&Json::Null)))
+                            .collect::<Result<_, _>>()?;
+                    }
+                    _ => {}
                 }
                 f(row)?;
             }
@@ -574,6 +616,10 @@ impl Backend for D1 {
                     last: Some((last_key, last_rowid)),
                 },
                 (D1ScanState::Keyed { .. }, _) => D1ScanState::Done,
+                (D1ScanState::Multi { .. }, n) if n == FETCH_CHUNK => D1ScanState::Multi {
+                    last: Some((last_keys, last_rowid)),
+                },
+                (D1ScanState::Multi { .. }, _) => D1ScanState::Done,
                 (D1ScanState::Done, _) => D1ScanState::Done,
             };
 

@@ -62,7 +62,7 @@ pub use backend::d1::{D1, D1Client};
 pub use backend::pg::Postgres;
 pub use backend::sqlite::Sqlite;
 pub use backend::{Arg, Backend, ScanKey};
-pub use column::{Column, Eq, JoinSpec, References, Unique};
+pub use column::{Column, ColumnSet, Eq, JoinSpec, NonNull, References, Unique};
 pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, shadow_name};
 pub use entity::{Entity, Id};
 pub use error::MigrateError;
@@ -70,7 +70,7 @@ pub use fetch::Fetch;
 pub use frontier::Frontier;
 pub use graph::{GraphError, MigrationGraph, Step, StepId};
 pub use migrate::{Migrate, MigrateDown};
-pub use row::{FromColumn, FromRow, ToColumn, ToRow};
+pub use row::{FromColumn, FromRow, KeyDecode, ToColumn, ToRow};
 pub use rows::IntoRows;
 pub use runner::{
     D1Runner, DownPlan, DownTo, PgRunner, PlannedDown, PlannedUp, Runner, SqliteRunner, SyncPlan,

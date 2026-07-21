@@ -362,29 +362,43 @@ impl Source for UserV4 {
     }
 }
 
-// Column markers for the down join (what the derive emits per struct).
+// Column markers for the down join (what the derive emits per struct):
+// Column identity, the single-column ColumnSet, and the per-backend-generic
+// KeyDecode.
+macro_rules! marker {
+    ($table:ty, $name:ident, $sql:ty) => {
+        #[allow(non_camel_case_types)]
+        pub(super) struct $name;
+        impl Column for $name {
+            type Table = $table;
+            type SqlType = $sql;
+            const NAME: &'static str = stringify!($name);
+        }
+        impl typemigrate::ColumnSet for $name {
+            type Table = $table;
+            type SqlType = $sql;
+            const COLUMNS: &'static [&'static str] = &[stringify!($name)];
+        }
+        impl<B: typemigrate::Backend> typemigrate::KeyDecode<B> for $name
+        where
+            $sql: typemigrate::FromColumn<B>,
+        {
+            fn decode_key(row: &B::Row<'_>) -> Result<$sql, MigrateError> {
+                <$sql as typemigrate::FromColumn<B>>::from_column(row, stringify!($name))
+            }
+        }
+    };
+}
 mod user_v3 {
     use super::*;
-    #[allow(non_camel_case_types)]
-    pub(super) struct id;
-    impl Column for id {
-        type Table = UserV3;
-        type SqlType = Id<Users>;
-        const NAME: &'static str = "id";
-    }
+    marker!(UserV3, id, Id<Users>);
     // #[key] field: the PK constraint is the compile-time uniqueness
     // evidence required of a join's driver column.
     impl typemigrate::Unique for id {}
 }
 mod address {
     use super::*;
-    #[allow(non_camel_case_types)]
-    pub(super) struct user_id;
-    impl Column for user_id {
-        type Table = Address;
-        type SqlType = Id<Users>;
-        const NAME: &'static str = "user_id";
-    }
+    marker!(Address, user_id, Id<Users>);
     // What #[references(UserV3)] emits: the FK evidence GroupedFk consumes.
     impl typemigrate::References<UserV3> for user_id {}
 }
@@ -393,9 +407,6 @@ mod address {
 // so the hand impls include what the derive would emit for #[key].
 impl typemigrate::Keyed for UserV3 {
     type Key = user_v3::id;
-    fn key(&self) -> &Id<Users> {
-        &self.id
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -645,7 +656,10 @@ fn registration_yields_flat_typed_edges() {
 fn join_declaration_is_reflected_at_runtime() {
     type On = <UserV2 as MigrateDown>::On;
     type From = <UserV2 as MigrateDown>::From;
-    assert_eq!(<On as JoinSpec<From>>::columns(), Some(("id", "user_id")));
+    assert_eq!(
+        <On as JoinSpec<From>>::columns(),
+        Some((&["id"][..], &["user_id"][..]))
+    );
 }
 
 #[test]

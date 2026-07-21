@@ -1,8 +1,8 @@
-error[E0271]: type mismatch resolving `<venue_id as Column>::SqlType == Id<Countries>`
+error[E0271]: type mismatch resolving `<venue_id as ColumnSet>::SqlType == Id<Countries>`
   --> tests/compile_fail/cross_entity_join.rs:44:15
    |
 44 |     type On = Eq<country::id, event::venue_id>;
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<venue_id as Column>::SqlType == Id<Countries>`
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<venue_id as ColumnSet>::SqlType == Id<Countries>`
    |
 note: expected this to be `typemigrate::Id<Countries>`
   --> tests/compile_fail/cross_entity_join.rs:30:15

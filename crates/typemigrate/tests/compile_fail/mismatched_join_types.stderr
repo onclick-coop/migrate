@@ -1,8 +1,8 @@
-error[E0271]: type mismatch resolving `<country_name as Column>::SqlType == i64`
+error[E0271]: type mismatch resolving `<country_name as ColumnSet>::SqlType == i64`
   --> tests/compile_fail/mismatched_join_types.rs:36:15
    |
 36 |     type On = Eq<country::id, event::country_name>;
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<country_name as Column>::SqlType == i64`
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<country_name as ColumnSet>::SqlType == i64`
    |
 note: expected this to be `i64`
   --> tests/compile_fail/mismatched_join_types.rs:22:19

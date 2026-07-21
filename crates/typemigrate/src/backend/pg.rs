@@ -52,12 +52,18 @@ fn params<'a>(args: &'a [Arg<'_>]) -> Vec<&'a (dyn ToSql + Sync)> {
 /// - `COLLATE "C"` for text keys, because the merge compares `String`s by
 ///   bytes — locale collation on the SQL side would disagree and silently
 ///   break group boundaries.
-fn order_clause(key: &ScanKey<'_>) -> String {
-    if key.is_text {
-        format!("\"{}\" COLLATE \"C\" ASC NULLS FIRST", key.column)
-    } else {
-        format!("\"{}\" ASC NULLS FIRST", key.column)
-    }
+fn order_clause(key: &ScanKey) -> String {
+    key.columns
+        .iter()
+        .map(|(column, is_text)| {
+            if *is_text {
+                format!("\"{column}\" COLLATE \"C\" ASC NULLS FIRST")
+            } else {
+                format!("\"{column}\" ASC NULLS FIRST")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl Backend for Postgres {
@@ -153,7 +159,7 @@ impl Backend for Postgres {
     fn open_scan(
         cx: &mut Self::Cx<'_>,
         table: &str,
-        key: Option<&ScanKey<'_>>,
+        key: Option<&ScanKey>,
         tag: &str,
     ) -> Result<Self::Scan, MigrateError> {
         // A cursor inside the step's transaction reads one consistent

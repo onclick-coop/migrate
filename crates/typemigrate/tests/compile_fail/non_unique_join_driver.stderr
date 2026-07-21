@@ -9,17 +9,13 @@ help: the trait `Unique` is not implemented for `name`
    |
  7 | #[derive(Table)]
    |          ^^^^^
-help: the following other types implement trait `Unique`
-  --> tests/compile_fail/non_unique_join_driver.rs:7:10
-   |
- 7 | #[derive(Table)]
-   |          ^^^^^ `country::id`
-...
-16 | #[derive(Table)]
-   |          ^^^^^ `event::id`
-...
-25 | #[derive(Table)]
-   |          ^^^^^ `summary::id`
+   = help: the following other types implement trait `Unique`:
+             (C1, C2)
+             (C1, C2, C3)
+             (C1, C2, C3, C4)
+             country::id
+             event::id
+             summary::id
    = note: required for `typemigrate::Eq<name, country_name>` to implement `JoinSpec<Grouped<Country, Event>>`
 note: required by a bound in `typemigrate::Migrate::On`
   --> src/migrate.rs
