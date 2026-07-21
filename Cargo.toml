@@ -5,8 +5,7 @@ members = ["crates/typemigrate", "crates/typemigrate-derive"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# NOTE: license chosen as the Rust-ecosystem default — confirm before any release.
-license = "MIT OR Apache-2.0"
+license = "MIT"
 rust-version = "1.85"
 keywords = ["migrations", "database", "postgres", "sqlite", "type-safe"]
 categories = ["database"]
