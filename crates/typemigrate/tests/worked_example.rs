@@ -9,9 +9,9 @@
 //! ```
 
 use typemigrate::{
-    Column, ColumnDef, Entity, Eq, FromRow, Grouped, GroupedFk, Id, IntoRows, JoinSpec, Migrate,
-    MigrateDown, MigrateError, MigrationGraph, Produced, Root, Schema, Source, SqlKind, Table,
-    TableRef, ToRow, migrations, postgres, table_ref,
+    Column, ColumnDef, Database, Down, Entity, Eq, FromRow, Grouped, GroupedFk, Id, IntoRows,
+    JoinSpec, Migrate, MigrateDown, MigrateError, MigrationGraph, MigrationList, Produced, Root,
+    Schema, Source, SqlKind, Table, TableRef, ToRow, Up, postgres, table_ref,
 };
 
 // Version-independent entities: ids are typed by these, not by version
@@ -511,39 +511,36 @@ impl Migrate for UserV4 {
     }
 }
 
-// The frontier tie at const time: with the manifest's forward list, the
-// declared heads are checked during cargo check — before any test runs.
-typemigrate::const_frontier! {
-    up: [UserV2, UserV3, Address],
-    frontier: [UserV3, Address],
-}
+// The two manifests, declared ONCE as type-level lists (the old
+// `migrations![]` expression and `const_migrations!`/`const_frontier!`
+// restatements were removed as redundant — the list nests, so the full
+// graph composes over the split one).
+type SplitList = (Up<UserV2>, Up<UserV3>, Up<Address>, Down<UserV2>);
+type FullList = (Up<UserV4>, SplitList);
 
-// The FULL graph validation at const time: every rule the runtime validator
-// enforces (generations, producers, step grouping/cycles, name ambiguity,
-// reverse mirrors/coverage), plus the frontier — during cargo check.
-typemigrate::const_migrations! {
-    up: [UserV2, UserV3, Address],
-    down: [UserV2],
-    frontier: [UserV3, Address],
-}
-
-// The bigger graph including the fan-in (no frontier section: UserV4 is the
-// head there, and the e2e's graphs differ from the primary declaration).
-typemigrate::const_migrations! {
-    up: [UserV2, UserV3, Address, UserV4],
-    down: [UserV2],
-}
-
-// Gateway aliases resolve through the macro too: declaring the frontier in
-// the app's own vocabulary means the const assertion and the app's types
-// cannot drift apart — the full app-schemas-match-migrated-state invariant,
-// checked at cargo check.
+// The FULL graph validation at const time — every rule the runtime
+// validator enforces (generations, producers, step grouping/cycles, name
+// ambiguity, reverse mirrors/coverage), PLUS frontier-equals-heads —
+// forced through `Database::VALID` during cargo check, before any test
+// runs. Gateway aliases resolve through the type system, so the app's
+// vocabulary and the assertion cannot drift apart.
 use self::Address as CurrentAddress;
 use self::UserV3 as CurrentUser;
-typemigrate::const_frontier! {
-    up: [UserV2, UserV3, Address],
-    frontier: [CurrentUser, CurrentAddress],
+struct SplitDb;
+impl Database for SplitDb {
+    type Backend = typemigrate::Postgres;
+    type Tables = (CurrentUser, CurrentAddress);
+    type Migrations = SplitList;
 }
+const _: () = <SplitDb as Database>::VALID;
+
+struct FullDb;
+impl Database for FullDb {
+    type Backend = typemigrate::Postgres;
+    type Tables = (UserV4,);
+    type Migrations = FullList;
+}
+const _: () = <FullDb as Database>::VALID;
 
 // ---------------------------------------------------------------------------
 // The migrate bodies are pure functions: unit-testable without a database.
@@ -631,10 +628,7 @@ fn down_orphans_abort_the_step() {
 
 #[test]
 fn registration_yields_flat_typed_edges() {
-    let edges = migrations! {
-        up: [UserV2, UserV3, Address],
-        down: [UserV2],
-    };
+    let edges = SplitList::to_edges();
     assert_eq!(edges.len(), 4);
 
     // Forward edges: single source each.
@@ -669,11 +663,8 @@ fn join_declaration_is_reflected_at_runtime() {
 
 #[test]
 fn graph_builds_from_registered_edges() {
-    let graph = MigrationGraph::new(migrations! {
-        up: [UserV2, UserV3, Address],
-        down: [UserV2],
-    })
-    .expect("worked example graph must validate");
+    let graph =
+        MigrationGraph::new(SplitList::to_edges()).expect("worked example graph must validate");
     assert_eq!(graph.edges().len(), 4);
 }
 
@@ -726,11 +717,7 @@ fn end_to_end_against_postgres() {
     };
     adopt_users_at_v1(&mut client);
 
-    let graph = MigrationGraph::new(migrations! {
-        up: [UserV2, UserV3, Address],
-        down: [UserV2],
-    })
-    .unwrap();
+    let graph = MigrationGraph::new(SplitList::to_edges()).unwrap();
 
     let applied = typemigrate::PgRunner::new(&mut client).up(&graph).unwrap();
     assert_eq!(applied, 2, "both steps pending from UserV1");
@@ -815,11 +802,7 @@ fn end_to_end_against_postgres() {
         )
         .unwrap();
 
-    let graph2 = MigrationGraph::new(migrations! {
-        up: [UserV2, UserV3, Address, UserV4],
-        down: [UserV2],
-    })
-    .unwrap();
+    let graph2 = MigrationGraph::new(FullList::to_edges()).unwrap();
     let applied = typemigrate::PgRunner::new(&mut client).up(&graph2).unwrap();
     assert_eq!(applied, 1, "only the fan-in step is pending");
 
@@ -899,11 +882,7 @@ fn bulk_throughput_against_postgres() {
         )
         .unwrap();
 
-    let graph = MigrationGraph::new(migrations! {
-        up: [UserV2, UserV3, Address],
-        down: [UserV2],
-    })
-    .unwrap();
+    let graph = MigrationGraph::new(SplitList::to_edges()).unwrap();
     let start = std::time::Instant::now();
     assert_eq!(
         typemigrate::PgRunner::new(&mut client).up(&graph).unwrap(),
@@ -932,10 +911,7 @@ fn code_hash_drift_against_postgres() {
     };
     adopt_users_at_v1(&mut client);
 
-    let mut edges = migrations! {
-        up: [UserV2, UserV3, Address],
-        down: [UserV2],
-    };
+    let mut edges = SplitList::to_edges();
     for edge in &mut edges {
         edge.code_hash = "cafebabecafebabe";
     }
@@ -999,11 +975,7 @@ fn down_and_reapply_against_postgres() {
     };
     adopt_users_at_v1(&mut client);
 
-    let graph = MigrationGraph::new(migrations! {
-        up: [UserV2, UserV3, Address],
-        down: [UserV2],
-    })
-    .unwrap();
+    let graph = MigrationGraph::new(SplitList::to_edges()).unwrap();
     assert_eq!(PgRunner::new(&mut client).up(&graph).unwrap(), 2);
 
     // Pin users at V2: the split unwinds BOTH users and addresses (one
@@ -1152,11 +1124,7 @@ fn down_and_reapply_against_postgres() {
 
 #[test]
 fn declared_frontier_checks_against_graph_heads() {
-    let graph = MigrationGraph::new(migrations! {
-        up: [UserV2, UserV3, Address],
-        down: [UserV2],
-    })
-    .unwrap();
+    let graph = MigrationGraph::new(SplitList::to_edges()).unwrap();
 
     // heads = the frontier a full up-walk ends at.
     assert_eq!(
@@ -1190,11 +1158,7 @@ fn declared_frontier_checks_against_graph_heads() {
 
 #[test]
 fn graph_derives_steps_for_the_worked_example() {
-    let graph = MigrationGraph::new(migrations! {
-        up: [UserV2, UserV3, Address],
-        down: [UserV2],
-    })
-    .unwrap();
+    let graph = MigrationGraph::new(SplitList::to_edges()).unwrap();
 
     // UserV1 is the genesis root: created empty at the start of history.
     assert_eq!(graph.roots().to_vec(), vec![table_ref::<UserV1>()]);

@@ -1,9 +1,9 @@
-//! const_migrations!: the generation witness at cargo-check time for
-//! manifest-style code — a backward "forward" migration cannot validate.
-//! (This upgrades the manifest path from the post-monomorphization inline
+//! Database::VALID: the generation witness at cargo-check time for
+//! list-style code — a backward "forward" migration cannot validate.
+//! (This upgrades the list path from the post-monomorphization inline
 //! const in MigrationEdge::forward, which cargo check cannot see.)
 
-use typemigrate::{IntoRows, Migrate, Table, const_migrations};
+use typemigrate::{IntoRows, Migrate, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
@@ -31,8 +31,12 @@ impl Migrate for ThingV1 {
     }
 }
 
-const_migrations! {
-    up: [ThingV1],
+struct BadDb;
+impl typemigrate::Database for BadDb {
+    type Backend = typemigrate::Sqlite;
+    type Tables = (ThingV1,);
+    type Migrations = (typemigrate::Up<ThingV1>,);
 }
+const _: () = <BadDb as typemigrate::Database>::VALID;
 
 fn main() {}

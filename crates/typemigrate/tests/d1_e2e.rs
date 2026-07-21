@@ -13,8 +13,8 @@ use std::net::{TcpListener, TcpStream};
 
 use serde_json::{Value as Json, json};
 use typemigrate::{
-    Backend, D1, D1Client, D1Runner, Entity, Eq, Grouped, GroupedFk, Id, IntoRows, Migrate,
-    MigrateDown, MigrateError, MigrationGraph, Table, migrations, rusqlite,
+    Backend, D1, D1Client, D1Runner, Down, Entity, Eq, Grouped, GroupedFk, Id, IntoRows, Migrate,
+    MigrateDown, MigrateError, MigrationGraph, MigrationList, Table, Up, rusqlite,
 };
 
 // ---------------------------------------------------------------------------
@@ -265,20 +265,14 @@ impl Migrate for ItemV4 {
     }
 }
 
+type SplitList = (Up<ItemV2>, Up<ItemV3>, Up<Tag>, Down<ItemV1>, Down<ItemV2>);
+
 fn split_graph() -> MigrationGraph {
-    MigrationGraph::new(migrations! {
-        up: [ItemV2, ItemV3, Tag],
-        down: [ItemV1, ItemV2],
-    })
-    .unwrap()
+    MigrationGraph::new(SplitList::to_edges()).unwrap()
 }
 
 fn full_graph() -> MigrationGraph {
-    MigrationGraph::new(migrations! {
-        up: [ItemV2, ItemV3, Tag, ItemV4],
-        down: [ItemV1, ItemV2],
-    })
-    .unwrap()
+    MigrationGraph::new(<(Up<ItemV4>, SplitList)>::to_edges()).unwrap()
 }
 
 // ---------------------------------------------------------------------------

@@ -29,7 +29,7 @@ pub trait Source {
     /// generation witness asserts a forward migration's target is above it.
     const MAX_GENERATION: u32;
     /// This source's tables, as a const — usable in const evaluation (the
-    /// `const_frontier!` check) as well as at runtime via [`Source::tables`].
+    /// `Database::VALID` checks) as well as at runtime via [`Source::tables`].
     const TABLES: &'static [TableRef];
 
     fn tables() -> Vec<TableRef> {

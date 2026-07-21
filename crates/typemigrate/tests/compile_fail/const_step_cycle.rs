@@ -1,8 +1,8 @@
-//! const_migrations!: the step-contraction cycle (A->B, B->C, {A,C}->D) —
+//! Database::VALID: the step-contraction cycle (A->B, B->C, {A,C}->D) —
 //! version-level acyclic (monotone generations pass), but grouping welds
 //! {A, C} into one step that transitively needs its own output.
 
-use typemigrate::{Eq, Grouped, IntoRows, Migrate, Table, const_migrations};
+use typemigrate::{Eq, Grouped, IntoRows, Migrate, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
@@ -68,8 +68,12 @@ impl Migrate for D {
     }
 }
 
-const_migrations! {
-    up: [B, C, D],
+struct BadDb;
+impl typemigrate::Database for BadDb {
+    type Backend = typemigrate::Sqlite;
+    type Tables = (D,);
+    type Migrations = (typemigrate::Up<B>, typemigrate::Up<C>, typemigrate::Up<D>);
 }
+const _: () = <BadDb as typemigrate::Database>::VALID;
 
 fn main() {}

@@ -157,7 +157,7 @@ impl MigrationGraph {
     /// database is ever touched.
     ///
     /// Identical re-registrations of one impl (e.g. a doubled `#[migration]`
-    /// attribute, or the same type listed twice in `migrations![]`) are the
+    /// attribute, or the same type listed twice in a `MigrationList`) are the
     /// same edge and dedup silently; only genuinely *distinct* producers of
     /// one version are an error.
     pub fn new(mut edges: Vec<MigrationEdge>) -> Result<Self, GraphError> {

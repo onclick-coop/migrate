@@ -1,7 +1,7 @@
-//! const_migrations!: two migrations in one atomic step (same source
+//! Database::VALID: two migrations in one atomic step (same source
 //! snapshot) targeting the same physical table.
 
-use typemigrate::{IntoRows, Migrate, Table, const_migrations};
+use typemigrate::{IntoRows, Migrate, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
@@ -46,8 +46,12 @@ impl Migrate for UserV2b {
     }
 }
 
-const_migrations! {
-    up: [UserV2a, UserV2b],
+struct BadDb;
+impl typemigrate::Database for BadDb {
+    type Backend = typemigrate::Sqlite;
+    type Tables = (UserV2a, UserV2b);
+    type Migrations = (typemigrate::Up<UserV2a>, typemigrate::Up<UserV2b>);
 }
+const _: () = <BadDb as typemigrate::Database>::VALID;
 
 fn main() {}

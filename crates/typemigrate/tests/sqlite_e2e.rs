@@ -7,8 +7,8 @@
 //! the database, exactly as on Postgres).
 
 use typemigrate::{
-    Backend, Entity, Eq, Grouped, GroupedFk, Id, IntoRows, Migrate, MigrateDown, MigrateError,
-    MigrationGraph, Sqlite, SqliteRunner, Table, migrations, rusqlite,
+    Backend, Down, Entity, Eq, Grouped, GroupedFk, Id, IntoRows, Migrate, MigrateDown,
+    MigrateError, MigrationGraph, MigrationList, Sqlite, SqliteRunner, Table, Up, rusqlite,
 };
 
 struct Items;
@@ -163,20 +163,14 @@ impl Migrate for ItemV4 {
     }
 }
 
+type SplitList = (Up<ItemV2>, Up<ItemV3>, Up<Tag>, Down<ItemV1>, Down<ItemV2>);
+
 fn split_graph() -> MigrationGraph {
-    MigrationGraph::new(migrations! {
-        up: [ItemV2, ItemV3, Tag],
-        down: [ItemV1, ItemV2],
-    })
-    .unwrap()
+    MigrationGraph::new(SplitList::to_edges()).unwrap()
 }
 
 fn full_graph() -> MigrationGraph {
-    MigrationGraph::new(migrations! {
-        up: [ItemV2, ItemV3, Tag, ItemV4],
-        down: [ItemV1, ItemV2],
-    })
-    .unwrap()
+    MigrationGraph::new(<(Up<ItemV4>, SplitList)>::to_edges()).unwrap()
 }
 
 /// Adoption: the pre-typemigrate table exists with data; claim it on the

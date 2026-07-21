@@ -62,7 +62,7 @@ ceiling:
 | ids don't cross entities | compile | `Id<Users> ≠ Id<Books>` (same wire type) |
 | one producer per version struct | compile | trait coherence (`Migrate` is one impl per type) |
 | version-level migration cycles | `cargo check` | generation witness (checked local certificate) |
-| every graph rule (manifest style) | `cargo check` | `const_migrations!` — full validation in const eval |
+| every graph rule (list style) | `cargo check` | `Database::VALID` — full validation in const eval, forced by `Migrator::new` |
 | every graph rule (registry style) | CI | `MigrationGraph::from_registry()` in a test |
 | declared frontier == database | runtime (startup) | `Runner::check_frontier` |
 | database reality (locks, swaps, ledger) | runtime | the runner |
@@ -105,7 +105,7 @@ The "must NOT compile" half of every claim is pinned by a trybuild suite
 - **Registry** (`#[migration]` + `MigrationGraph::from_registry()`): nothing
   can be forgotten — writing the impl is the registration. Graph rules run
   in CI via a unit test.
-- **Manifest** (`migrations![...]` + `const_migrations!`): a hand-kept list,
+- **Database** (`impl Database` with a type-level `Migrations` list): a hand-kept list,
   in exchange for the *full rule set at `cargo check`* and rustc-checked
   name collisions. Also the fallback for targets without linker-section
   support.

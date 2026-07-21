@@ -1,7 +1,7 @@
-//! const_migrations!: a fan-in consumed two tables; the down reconstructs
+//! Database::VALID: a fan-in consumed two tables; the down reconstructs
 //! only one — reversal is per-step, so partial coverage is rejected.
 
-use typemigrate::{Eq, Grouped, IntoRows, Migrate, MigrateDown, Table, const_migrations};
+use typemigrate::{Eq, Grouped, IntoRows, Migrate, MigrateDown, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
@@ -51,9 +51,12 @@ impl MigrateDown for UserV3 {
     }
 }
 
-const_migrations! {
-    up: [UserV4],
-    down: [UserV3],
+struct BadDb;
+impl typemigrate::Database for BadDb {
+    type Backend = typemigrate::Sqlite;
+    type Tables = (UserV4,);
+    type Migrations = (typemigrate::Up<UserV4>, typemigrate::Down<UserV3>);
 }
+const _: () = <BadDb as typemigrate::Database>::VALID;
 
 fn main() {}

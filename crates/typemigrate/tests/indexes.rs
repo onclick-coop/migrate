@@ -14,8 +14,8 @@
 //! composite-key semantics.
 
 use typemigrate::{
-    Backend, Eq, Grouped, IndexDef, IntoRows, Migrate, MigrationGraph, Sqlite, SqliteRunner, Table,
-    TableIndexes, UniqueColumns, migrations, rusqlite,
+    Backend, Eq, Grouped, IndexDef, IntoRows, Migrate, MigrationGraph, MigrationList, Sqlite,
+    SqliteRunner, Table, TableIndexes, UniqueColumns, Up, rusqlite,
 };
 
 #[derive(Table)]
@@ -132,7 +132,7 @@ fn indexes_created_on_rewrite_and_enforced() {
     )
     .unwrap();
 
-    let graph = MigrationGraph::new(migrations! { up: [AccountV2] }).unwrap();
+    let graph = MigrationGraph::new(<(Up<AccountV2>,)>::to_edges()).unwrap();
     assert_eq!(SqliteRunner::new(&mut conn).up(&graph).unwrap(), 1);
 
     // The composite tuple grouped correctly: same email, different orgs.

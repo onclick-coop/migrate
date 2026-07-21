@@ -1,8 +1,8 @@
-//! const_migrations!: a version produced twice (here: the same migration
+//! Database::VALID: a version produced twice (here: the same migration
 //! listed twice — CTFE cannot observe type identity to dedup, so duplicates
 //! are an error at check time).
 
-use typemigrate::{IntoRows, Migrate, Table, const_migrations};
+use typemigrate::{IntoRows, Migrate, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
@@ -30,8 +30,12 @@ impl Migrate for ThingV2 {
     }
 }
 
-const_migrations! {
-    up: [ThingV2, ThingV2],
+struct BadDb;
+impl typemigrate::Database for BadDb {
+    type Backend = typemigrate::Sqlite;
+    type Tables = (ThingV2,);
+    type Migrations = (typemigrate::Up<ThingV2>, typemigrate::Up<ThingV2>);
 }
+const _: () = <BadDb as typemigrate::Database>::VALID;
 
 fn main() {}

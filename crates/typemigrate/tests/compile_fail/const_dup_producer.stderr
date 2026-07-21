@@ -1,22 +1,26 @@
 error[E0080]: evaluation panicked: a version is produced by more than one listed migration (or one migration is listed twice)
-  --> tests/compile_fail/const_dup_producer.rs:33:1
+ --> src/database.rs
+  |
+  |         validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |
+note: inside `validate::<769>`
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/const_validate.rs
+  |
+  | /                 assert!(
+  | |                     edges[a].reverse || edges[b].reverse,
+  | |                     "a version is produced by more than one listed migration (or one migration \
+  | |                      is listed twice)"
+  | |                 );
+  | |_________________- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/compile_fail/const_dup_producer.rs:39:15
    |
-33 | / const_migrations! {
-34 | |     up: [ThingV2, ThingV2],
-35 | | }
-   | |_^ evaluation of `_` failed inside this call
-   |
-note: inside `validate::<7>`
-  --> $RUST/core/src/panic.rs
-   |
-   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
-   |
-  ::: src/const_validate.rs
-   |
-   | /                 assert!(
-   | |                     edges[a].reverse || edges[b].reverse,
-   | |                     "a version is produced by more than one listed migration (or one migration \
-   | |                      is listed twice)"
-   | |                 );
-   | |_________________- in this macro invocation
+39 | const _: () = <BadDb as typemigrate::Database>::VALID;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

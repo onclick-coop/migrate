@@ -1,24 +1,27 @@
 error[E0080]: evaluation panicked: down migrations cover only part of an atomic step's source tables (reversal is per-step: every source must be reconstructed)
-  --> tests/compile_fail/const_partial_coverage.rs:54:1
+ --> src/database.rs
+  |
+  |         validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |
+note: inside `validate::<769>`
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/const_validate.rs
+  |
+  | / ...                   assert!(
+  | | ...                       covered,
+  | | ...                       "down migrations cover only part of an atomic step's source \
+  | | ...                        tables (reversal is per-step: every source must be \
+  | | ...                        reconstructed)"
+  | | ...                   );
+  | |_______________________- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/compile_fail/const_partial_coverage.rs:60:15
    |
-54 | / const_migrations! {
-55 | |     up: [UserV4],
-56 | |     down: [UserV3],
-57 | | }
-   | |_^ evaluation of `_` failed inside this call
-   |
-note: inside `validate::<7>`
-  --> $RUST/core/src/panic.rs
-   |
-   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
-   |
-  ::: src/const_validate.rs
-   |
-   | / ...                   assert!(
-   | | ...                       covered,
-   | | ...                       "down migrations cover only part of an atomic step's source \
-   | | ...                        tables (reversal is per-step: every source must be \
-   | | ...                        reconstructed)"
-   | | ...                   );
-   | |_______________________- in this macro invocation
+60 | const _: () = <BadDb as typemigrate::Database>::VALID;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -190,17 +190,3 @@ where
 pub struct RegisteredEdge(pub fn() -> MigrationEdge);
 
 inventory::collect!(RegisteredEdge);
-
-/// Flat, explicit edge registration — the fallback surface for platforms
-/// without linker-section support (where `inventory` doesn't work), or when
-/// an explicit list is preferred. Grouping and ordering are still computed
-/// by the graph builder; this list only enumerates which impls exist.
-#[macro_export]
-macro_rules! migrations {
-    ( up: [ $($up:ty),* $(,)? ] $(, down: [ $($down:ty),* $(,)? ])? $(,)? ) => {{
-        let mut edges: ::std::vec::Vec<$crate::edge::MigrationEdge> = ::std::vec::Vec::new();
-        $( edges.push($crate::edge::MigrationEdge::forward::<$up>()); )*
-        $($( edges.push($crate::edge::MigrationEdge::reverse::<$down>()); )*)?
-        edges
-    }};
-}

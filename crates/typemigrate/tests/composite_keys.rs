@@ -6,8 +6,8 @@
 //! (`(k1, k2, rowid) > (...)`) is exercised, not just the first page.
 
 use typemigrate::{
-    Backend, Entity, Eq, Grouped, Id, IntoRows, JoinSpec, Migrate, MigrationGraph, Sqlite,
-    SqliteRunner, Table, migrations, rusqlite,
+    Backend, Entity, Eq, Grouped, Id, IntoRows, JoinSpec, Migrate, MigrationGraph, MigrationList,
+    Sqlite, SqliteRunner, Table, Up, rusqlite,
 };
 
 struct Orgs;
@@ -146,7 +146,7 @@ fn composite_key_merge_join_end_to_end() {
     .unwrap();
     txn.commit().unwrap();
 
-    let graph = MigrationGraph::new(migrations! { up: [MemberV2] }).unwrap();
+    let graph = MigrationGraph::new(<(Up<MemberV2>,)>::to_edges()).unwrap();
     assert_eq!(SqliteRunner::new(&mut conn).up(&graph).unwrap(), 1);
 
     let (rows, total): (i64, i64) = conn

@@ -1,23 +1,26 @@
 error[E0080]: evaluation panicked: a reverse migration's target is not consumed by any forward step (nothing to mirror)
-  --> tests/compile_fail/const_reverse_unmirrored.rs:50:1
+ --> src/database.rs
+  |
+  |         validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |
+note: inside `validate::<769>`
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/const_validate.rs
+  |
+  | /             assert!(
+  | |                 step != usize::MAX,
+  | |                 "a reverse migration's target is not consumed by any forward step (nothing to \
+  | |                  mirror)"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/compile_fail/const_reverse_unmirrored.rs:56:15
    |
-50 | / const_migrations! {
-51 | |     up: [ThingV2],
-52 | |     down: [Orphaned],
-53 | | }
-   | |_^ evaluation of `_` failed inside this call
-   |
-note: inside `validate::<7>`
-  --> $RUST/core/src/panic.rs
-   |
-   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
-   |
-  ::: src/const_validate.rs
-   |
-   | /             assert!(
-   | |                 step != usize::MAX,
-   | |                 "a reverse migration's target is not consumed by any forward step (nothing to \
-   | |                  mirror)"
-   | |             );
-   | |_____________- in this macro invocation
+56 | const _: () = <BadDb as typemigrate::Database>::VALID;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

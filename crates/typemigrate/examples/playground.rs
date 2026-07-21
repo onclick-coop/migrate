@@ -1,7 +1,8 @@
-//! Playground for feeling out the API — now shaped like the frontier-config
-//! idea: history is walled off in `mod migrations`, the `pub use` block in
-//! the middle is THE config declaring what's live, and `mod app` below can
-//! only speak through it.
+//! Playground for feeling out the API — shaped around the [`Database`]
+//! type: history is walled off in `mod migrations`, `PlaygroundDb` in the
+//! middle is THE config (frontier + migration list + backend, one nameable
+//! identity), and `mod app` below can only speak through the gateway
+//! aliases that double as the declared frontier.
 //!
 //! ```bash
 //! cargo run -p typemigrate --example playground -- reset   # once: seed at V1
@@ -10,19 +11,22 @@
 //! ```
 //!
 //! Done so far: the gateway experiment (UserV3 renamed `shouty_name` ->
-//! `display_name`; moving the `User` alias forced `mod app` to catch up),
-//! and both frontier ties are wired in `main`. Things to try next:
+//! `display_name`; moving the `User` alias forced `mod app` to catch up).
+//! Things to try next:
 //! - Move the `User` alias back to `UserV2`: `mod app` breaks first
-//!   (gateway); fix the app to use `shouty_name` and the heads check in
-//!   `main` still refuses — "migrated but not yet declared", leg 1.
-//! - After a fresh `-- reset`, comment out the `up()` call: leg 2 fails
-//!   (binary declares UserV3, database sits at UserV1 — deploy skew).
-//! - Violate the generation witness: write a `#[migration] impl Migrate for
-//!   UserV2 { type From = UserV3; ... }` — `cargo build` itself fails
-//!   ("generation witness violated"). Version-level cycles cannot compile.
-//! - Write a `MigrateDown` (V3 -> V2), then use the plan_sync block at the
-//!   bottom of `main`: pin `UserV2`, watch the plan show what unwinds, run
-//!   it, then sync back to heads.
+//!   (gateway); fix the app to use `shouty_name` and `cargo check` STILL
+//!   refuses — `Database::VALID` sees the declared frontier is not the
+//!   graph's heads ("migrated but not yet declared").
+//! - After a fresh `-- reset`, comment out the `up()` call: the runtime
+//!   frontier check fails (binary declares UserV3, database sits at UserV1
+//!   — deploy skew).
+//! - Violate the generation witness: add `Up<UserV2>` pointing backward
+//!   (`impl Migrate for UserV2 { type From = UserV3; ... }`) — `cargo
+//!   check` itself fails ("generation witness violated"). Version-level
+//!   cycles cannot compile.
+//! - Write a `MigrateDown` (V3 -> V2), add `Down<UserV2>` to the list, then
+//!   use the sync block at the bottom of `main`: pin `UserV2`, watch the
+//!   plan show what unwinds, run it, then sync back to heads.
 //! - A split/fan-in with `Grouped`: give books a `pages` table and fold a
 //!   page count back in (`type On = Eq<books_v2::id, pages_v3::book_id>` —
 //!   note the new table's generation must exceed its parent's, e.g.
@@ -34,7 +38,7 @@
 //! - If you write a down, run it BEFORE editing the struct it reads: the
 //!   binary needs the old shape to decode. It fails loudly if you forget.
 
-use typemigrate::{Entity, MigrationGraph, PgRunner, Table, postgres};
+use typemigrate::{Database, Entity, Migrator, Postgres, Table, Up, postgres};
 
 // Entities are version-independent and app-facing (they type the ids), so
 // they live OUTSIDE the history module.
@@ -48,14 +52,19 @@ impl Entity for Books {
 }
 
 /// The full migration history. `pub(super)` keeps every version struct
-/// visible only to this file's root — where the frontier config lives — so
-/// `mod app` cannot reach past the aliases. (In a real project this would be
-/// its own module or crate and the wall would be airtight; `#[migration]`
-/// registration works fine from private modules.)
+/// visible only to this file's root — where the Database config lives — so
+/// `mod app` cannot reach past the aliases. (In a real project this would
+/// be its own module or crate and the wall would be airtight.)
+///
+/// This playground uses the Database's type-level migration list. The
+/// alternative is REGISTRY style — `#[migration]` on each impl +
+/// `MigrationGraph::from_registry()` — which trades `Database::VALID`
+/// (const eval cannot see the linker-section registry) for no hand-kept
+/// list and `code_hash` stamping (edited-after-apply drift warnings).
 mod migrations {
     #[allow(unused_imports)]
     use typemigrate::{
-        Eq, Generation, Grouped, Id, IntoRows, Migrate, MigrateDown, MigrateError, Table, migration,
+        Eq, Generation, Grouped, Id, IntoRows, Migrate, MigrateDown, MigrateError, Table,
     };
 
     use super::{Books, Users};
@@ -70,6 +79,7 @@ mod migrations {
     }
 
     #[derive(Table)]
+    #[generation(after = UserV1)]
     #[table = "users"]
     pub(super) struct UserV2 {
         #[key]
@@ -79,6 +89,7 @@ mod migrations {
     }
 
     #[derive(Table)]
+    #[generation(after = UserV2)]
     #[table = "users"]
     pub(super) struct UserV3 {
         #[key]
@@ -87,7 +98,6 @@ mod migrations {
         pub(super) display_name: String,
     }
 
-    #[migration]
     impl Migrate for UserV3 {
         type From = UserV2;
         type On = ();
@@ -100,7 +110,6 @@ mod migrations {
         }
     }
 
-    #[migration]
     impl Migrate for UserV2 {
         type From = UserV1;
         type On = ();
@@ -124,6 +133,7 @@ mod migrations {
     }
 
     #[derive(Table)]
+    #[generation(after = BooksV1)]
     #[table = "books"]
     pub(super) struct BooksV2 {
         #[key]
@@ -132,7 +142,6 @@ mod migrations {
         pub(super) author: Id<Users>,
     }
 
-    #[migration]
     impl Migrate for BooksV2 {
         type From = BooksV1;
         type On = ();
@@ -147,12 +156,24 @@ mod migrations {
 }
 
 // ---------------------------------------------------------------------------
-// THE FRONTIER CONFIG: one place declaring what's live, and the app's only
-// gateway to table types. The `as` renames give the app stable names — a
-// version bump moves an alias here, and nothing else. Both frontier ties in
-// `main` (graph heads + database) take these same aliases as their input.
+// THE CONFIG: one nameable identity for this database — backend, declared
+// frontier, migration list, ledger. The gateway aliases give the app stable
+// names AND feed `Tables` directly: a version bump moves an alias here, and
+// nothing else. `Database::VALID` (forced by `Migrator::new`) checks the
+// full graph rules and frontier-equals-heads during cargo check.
 
 pub(crate) use migrations::{BooksV2 as Book, UserV3 as User};
+
+struct PlaygroundDb;
+impl Database for PlaygroundDb {
+    type Backend = Postgres;
+    type Tables = (User, Book);
+    type Migrations = (
+        Up<migrations::UserV2>,
+        Up<migrations::UserV3>,
+        Up<migrations::BooksV2>,
+    );
+}
 
 // ---------------------------------------------------------------------------
 // "Application code": speaks only the frontier language. It cannot name
@@ -206,7 +227,10 @@ fn main() {
                 &[],
             )
             .unwrap();
-        PgRunner::new(&mut client).ensure_ledger().unwrap();
+        Migrator::<PlaygroundDb>::new(&mut client)
+            .unwrap()
+            .ensure_ledger()
+            .unwrap();
         client
             .execute(
                 "INSERT INTO _typemigrate_frontier (table_name, version) VALUES ('users', 'UserV1')",
@@ -216,59 +240,45 @@ fn main() {
         println!("reset: users seeded at UserV1");
     }
 
-    // Writing a #[migration] impl above IS the registration.
-    let graph = MigrationGraph::from_registry().expect("graph must validate");
+    // Everything comes from PlaygroundDb: `new` forces `Database::VALID`
+    // (the compile-time leg — graph rules + frontier-equals-heads already
+    // passed during cargo check to even get here), builds and validates
+    // the graph, and fixes the ledger prefix. Nothing to cross-wire.
+    let mut db = Migrator::<PlaygroundDb>::new(&mut client).unwrap();
     println!(
         "graph: {} edge(s), {} step(s)",
-        graph.edges().len(),
-        graph.steps().len()
+        db.graph().edges().len(),
+        db.graph().steps().len()
     );
 
-    // THE TIE, leg 1 (CI): the declared frontier — the same aliases the app
-    // uses — must be exactly the graph's heads. Catches "migrated but not
-    // yet declared": try moving the User alias back to UserV2 and re-run.
-    // In a real project this line lives in a unit test.
-    //
-    // (There is also a cargo-check-time version, `const_frontier!` — but it
-    // is for MANIFEST-style projects, where the migration list is already
-    // hand-kept and is the single source. This playground is REGISTRY-style
-    // (#[migration] + from_registry), which const eval cannot see; adding
-    // the macro here would mean a duplicate list that can drift from the
-    // real graph. Right check for the style: runtime, against the actual
-    // registry. All of these checks are optional assertions — the frontier
-    // itself is always derived from the graph, declared or not.)
-    graph
-        .check_frontier::<(User, Book)>()
-        .expect("frontier config is out of date");
-
-    let applied = PgRunner::new(&mut client).up(&graph).unwrap();
+    let applied = db.up().unwrap();
     println!("applied {applied} step(s)");
 
-    // THE TIE, leg 2 (runtime): the database's live frontier must match the
+    // The runtime frontier leg: the database's live frontier must match the
     // declaration. In a real project this runs at app startup — it catches
     // an old binary pointed at a newer database before any query decodes
     // against the wrong shape.
-    PgRunner::new(&mut client)
-        .check_frontier::<(User, Book)>()
+    db.check_frontier()
         .expect("database frontier does not match this binary's declaration");
 
-    for (table, version) in PgRunner::new(&mut client).frontier().unwrap() {
+    for (table, version) in db.frontier().unwrap() {
         println!("frontier: {table} @ {version}");
     }
 
     println!("app report:");
     app::report(&mut client).unwrap();
 
-    // To play with rollback once you've written a MigrateDown impl: declare
-    // the state you want and run the plan. Two spellings:
+    // To play with rollback once you've written a MigrateDown impl (and
+    // added Down<..> to the list): declare the state you want and run the
+    // plan. Two spellings:
     //   Target::heads().pin::<migrations::UserV2>()  — partial hold
-    //   Target::exactly::<(User, Book)>()            — the frontier config
-    //     itself as the target (an old commit's aliases = its era's state)
+    //   db.plan_sync_to_declared()                   — the Database's own
+    //     declaration as the target (an old commit's Db = its era's state)
     //
     // use typemigrate::Target;
-    // let plan = PgRunner::new(&mut client)
-    //     .plan_sync(&graph, &Target::heads().pin::<migrations::UserV2>())
+    // let plan = db
+    //     .plan_sync(&Target::heads().pin::<migrations::UserV2>())
     //     .unwrap();
     // println!("sync plan: {plan:#?}");
-    // PgRunner::new(&mut client).run_sync(&graph, &plan).unwrap();
+    // db.run_sync(&plan).unwrap();
 }

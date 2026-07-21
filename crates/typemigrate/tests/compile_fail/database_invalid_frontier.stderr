@@ -1,0 +1,25 @@
+error[E0080]: evaluation panicked: declared frontier pins a version that a listed migration consumes — not a head
+ --> src/database.rs
+  |
+  |         check_heads(edges, Self::Tables::TABLES);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<AppDb as typemigrate::Database>::VALID` failed inside this call
+  |
+note: inside `check_heads`
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/const_validate.rs
+  |
+  | /         assert!(
+  | |             !consumed(edges, pin.version),
+  | |             "declared frontier pins a version that a listed migration consumes — not a head"
+  | |         );
+  | |_________- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/compile_fail/database_invalid_frontier.rs:48:15
+   |
+48 | const _: () = <AppDb as Database>::VALID;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^

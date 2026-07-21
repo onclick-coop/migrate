@@ -18,13 +18,13 @@
 //! - [`Grouped`]: the total group join for fan-in/fan-out — a streaming
 //!   merge-join whose exhaustive match makes any data loss a written line.
 //! - `#[migration]` + [`MigrationGraph::from_registry`], or the explicit
-//!   `migrations![...]` manifest + [`const_migrations!`] (the full rule set
+//!   `Database` type-level manifest + [`Database::VALID`] (the full rule set
 //!   at `cargo check`).
 //! - [`Runner`]: `up`, and declarative sync via [`Target`] (pins /
 //!   `exactly::<F>()`) with inspectable plans; append-only ledger;
 //!   per-table frontier vector.
 //! - The frontier config: one `pub use` block that gates app code (compile
-//!   time), asserts against graph heads ([`const_migrations!`] /
+//!   time), asserts against graph heads ([`Database::VALID`] /
 //!   [`MigrationGraph::check_frontier`]) and the live database
 //!   ([`Runner::check_frontier`]), and drives sync
 //!   ([`Target::exactly`]).
@@ -36,6 +36,7 @@
 pub mod backend;
 pub mod column;
 pub mod const_validate;
+pub mod database;
 pub mod edge;
 pub mod entity;
 pub mod error;
@@ -63,6 +64,7 @@ pub use backend::pg::Postgres;
 pub use backend::sqlite::Sqlite;
 pub use backend::{Arg, Backend, ScanKey};
 pub use column::{Column, ColumnSet, Eq, JoinSpec, NonNull, References, Unique, UniqueColumns};
+pub use database::{Database, Down, MigrationList, Migrator, Up};
 pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, shadow_name};
 pub use entity::{Entity, Id};
 pub use error::MigrateError;

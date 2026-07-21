@@ -1,7 +1,7 @@
-//! const_migrations!: a reverse migration whose target no forward step
+//! Database::VALID: a reverse migration whose target no forward step
 //! consumes — there is nothing for it to mirror.
 
-use typemigrate::{IntoRows, Migrate, MigrateDown, Table, const_migrations};
+use typemigrate::{IntoRows, Migrate, MigrateDown, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
@@ -47,9 +47,12 @@ impl MigrateDown for Orphaned {
     }
 }
 
-const_migrations! {
-    up: [ThingV2],
-    down: [Orphaned],
+struct BadDb;
+impl typemigrate::Database for BadDb {
+    type Backend = typemigrate::Sqlite;
+    type Tables = (ThingV2,);
+    type Migrations = (typemigrate::Up<ThingV2>, typemigrate::Down<Orphaned>);
 }
+const _: () = <BadDb as typemigrate::Database>::VALID;
 
 fn main() {}

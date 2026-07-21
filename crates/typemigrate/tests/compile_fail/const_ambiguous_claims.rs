@@ -1,7 +1,7 @@
-//! const_migrations!: two unrelated chains both claim the physical table
+//! Database::VALID: two unrelated chains both claim the physical table
 //! "users" — two chain heads, unordered lives of one table.
 
-use typemigrate::{IntoRows, Migrate, Table, const_migrations};
+use typemigrate::{IntoRows, Migrate, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
@@ -55,8 +55,12 @@ impl Migrate for UsersRebuilt {
     }
 }
 
-const_migrations! {
-    up: [UserV2, UsersRebuilt],
+struct BadDb;
+impl typemigrate::Database for BadDb {
+    type Backend = typemigrate::Sqlite;
+    type Tables = (UserV2, UsersRebuilt);
+    type Migrations = (typemigrate::Up<UserV2>, typemigrate::Up<UsersRebuilt>);
 }
+const _: () = <BadDb as typemigrate::Database>::VALID;
 
 fn main() {}

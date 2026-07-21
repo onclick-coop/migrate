@@ -1,12 +1,12 @@
 //! Full graph validation in const evaluation: every rule the runtime
-//! validator enforces, checked during `cargo check` over a manifest of
-//! migration types — the completion of what `const_frontier!` started.
+//! validator enforces, checked during `cargo check` — the engine behind
+//! [`Database::VALID`](crate::Database::VALID).
 //!
-//! Manifest-path only, by necessity: CTFE runs before linking, so the
-//! inventory registry is invisible to it. Registry-style projects keep the
-//! runtime validator in a test (which also remains the diagnostic authority
-//! everywhere — const panic messages are literal-only and cannot name the
-//! culprit; the span points at the `const_migrations!` invocation).
+//! Type-level-list path only, by necessity: CTFE runs before linking, so
+//! the inventory registry is invisible to it. Registry-style projects keep
+//! the runtime validator in a test (which also remains the diagnostic
+//! authority everywhere — const panic messages are literal-only and cannot
+//! name the culprit).
 //!
 //! Implementation notes: the macro passes a capacity as a const-generic
 //! argument (`3 * EDGES.len() + 1` — each edge contributes at most three
@@ -19,8 +19,8 @@
 
 use crate::source::TableRef;
 
-/// One migration edge as const data, built by
-/// [`const_migrations!`](crate::const_migrations) from associated consts.
+/// One migration edge as const data, built by the
+/// [`MigrationList`](crate::MigrationList) impls from associated consts.
 #[derive(Clone, Copy)]
 pub struct ConstEdge {
     pub from: &'static [TableRef],
@@ -469,7 +469,7 @@ pub const fn validate<const CAP: usize>(edges: &[ConstEdge]) {
 }
 
 /// Heads check over const edges (the `frontier:` section of
-/// [`const_migrations!`](crate::const_migrations)): a version is a head iff
+/// [`Database::VALID`](crate::Database::VALID)): a version is a head iff
 /// no forward edge consumes it; the declaration must be exactly the heads.
 pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef]) {
     const fn consumed(edges: &[ConstEdge], version: &str) -> bool {
@@ -532,59 +532,4 @@ pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef]) {
         }
         t += 1;
     }
-}
-
-/// Full graph validation — every runtime rule — during `cargo check`, over
-/// a manifest of migration types. The manifest-style counterpart of putting
-/// `MigrationGraph::from_registry()` in a unit test. An optional `frontier:`
-/// section additionally asserts the declared heads (pass the app's gateway
-/// aliases so the app's vocabulary and the assertion cannot drift).
-///
-/// ```ignore
-/// typemigrate::const_migrations! {
-///     up: [UserV2, UserV3, Address],
-///     down: [UserV2],
-///     frontier: [User, Book],
-/// }
-/// ```
-///
-/// Note: unlike runtime registration, listing one migration twice is an
-/// error here (CTFE cannot observe type identity to dedup).
-#[macro_export]
-macro_rules! const_migrations {
-    ( up: [ $($m:ty),* $(,)? ]
-      $(, down: [ $($d:ty),* $(,)? ])?
-      $(, frontier: [ $($f:ty),* $(,)? ])?
-      $(,)? ) => {
-        const _: () = {
-            const EDGES: &[$crate::const_validate::ConstEdge] = &[
-                $( $crate::const_validate::ConstEdge {
-                    from: <<$m as $crate::Migrate>::From as $crate::Source>::TABLES,
-                    to: $crate::table_ref::<$m>(),
-                    to_generation: <$m as $crate::Table>::GENERATION,
-                    from_min_generation:
-                        <<$m as $crate::Migrate>::From as $crate::Source>::MIN_GENERATION,
-                    from_max_generation:
-                        <<$m as $crate::Migrate>::From as $crate::Source>::MAX_GENERATION,
-                    reverse: false,
-                }, )*
-                $($( $crate::const_validate::ConstEdge {
-                    from: <<$d as $crate::MigrateDown>::From as $crate::Source>::TABLES,
-                    to: $crate::table_ref::<$d>(),
-                    to_generation: <$d as $crate::Table>::GENERATION,
-                    from_min_generation:
-                        <<$d as $crate::MigrateDown>::From as $crate::Source>::MIN_GENERATION,
-                    from_max_generation:
-                        <<$d as $crate::MigrateDown>::From as $crate::Source>::MAX_GENERATION,
-                    reverse: true,
-                }, )*)?
-            ];
-            const CAP: usize = 3 * EDGES.len() + 1;
-            $crate::const_validate::validate::<CAP>(EDGES);
-            $(
-                const DECLARED: &[$crate::TableRef] = &[ $( $crate::table_ref::<$f>(), )* ];
-                $crate::const_validate::check_heads(EDGES, DECLARED);
-            )?
-        };
-    };
 }

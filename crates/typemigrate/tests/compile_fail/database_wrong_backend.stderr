@@ -1,0 +1,26 @@
+warning: unreachable statement
+  --> tests/compile_fail/database_wrong_backend.rs:50:5
+   |
+48 |     let mut client: typemigrate::postgres::Client = unimplemented!();
+   |                                                     ---------------- any code following this expression is unreachable
+49 |     // AppDb speaks SQLite; a postgres connection does not fit.
+50 |     let _ = Migrator::<AppDb>::new(&mut client);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unreachable statement
+   |
+   = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+error[E0308]: mismatched types
+  --> tests/compile_fail/database_wrong_backend.rs:50:36
+   |
+50 |     let _ = Migrator::<AppDb>::new(&mut client);
+   |             ---------------------- ^^^^^^^^^^^ expected `&mut Connection`, found `&mut Client`
+   |             |
+   |             arguments to this function are incorrect
+   |
+   = note: expected mutable reference `&mut Connection`
+              found mutable reference `&mut Client`
+note: associated function defined here
+  --> src/database.rs
+   |
+   |     pub fn new(conn: &'a mut <D::Backend as Backend>::Conn) -> Result<Self, MigrateError> {
+   |            ^^^

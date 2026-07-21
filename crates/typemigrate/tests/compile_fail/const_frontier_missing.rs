@@ -1,7 +1,7 @@
-//! The const frontier check catches an incomplete declaration during cargo
-//! check: the split produces addresses, which the declaration omits.
+//! Database::VALID catches an incomplete frontier declaration during cargo
+//! check: the split produces extras, which the declaration omits.
 
-use typemigrate::{Id, IntoRows, Migrate, Table, const_frontier, migration};
+use typemigrate::{Id, IntoRows, Migrate, Table};
 
 pub struct Things;
 impl typemigrate::Entity for Things {
@@ -23,6 +23,16 @@ struct ThingV1 {
 
 #[allow(dead_code)]
 #[derive(Table)]
+#[generation(after = ThingV1)]
+#[table = "things"]
+struct ThingV2 {
+    #[key]
+    id: Id<Things>,
+}
+
+#[allow(dead_code)]
+#[derive(Table)]
+#[generation(after = ThingV1)]
 #[table = "extras"]
 struct ExtraV1 {
     #[key]
@@ -30,18 +40,32 @@ struct ExtraV1 {
     thing: Id<Things>,
 }
 
-#[migration]
+impl Migrate for ThingV2 {
+    type From = ThingV1;
+    type On = ();
+    fn migrate(row: ThingV1) -> impl IntoRows<Self> {
+        ThingV2 { id: row.id }
+    }
+}
+
 impl Migrate for ExtraV1 {
     type From = ThingV1;
     type On = ();
     fn migrate(row: ThingV1) -> impl IntoRows<Self> {
-        ExtraV1 { id: Id(row.id.0), thing: row.id }
+        ExtraV1 {
+            id: Id(row.id.0),
+            thing: row.id,
+        }
     }
 }
 
-const_frontier! {
-    up: [ExtraV1],
-    frontier: [], // ExtraV1 is a head and goes undeclared
+struct BadDb;
+impl typemigrate::Database for BadDb {
+    type Backend = typemigrate::Sqlite;
+    // ExtraV1 is also a head of the split — and goes undeclared.
+    type Tables = (ThingV2,);
+    type Migrations = (typemigrate::Up<ThingV2>, typemigrate::Up<ExtraV1>);
 }
+const _: () = <BadDb as typemigrate::Database>::VALID;
 
 fn main() {}
