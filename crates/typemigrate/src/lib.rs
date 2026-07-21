@@ -62,7 +62,7 @@ pub use backend::d1::{D1, D1Client};
 pub use backend::pg::Postgres;
 pub use backend::sqlite::Sqlite;
 pub use backend::{Arg, Backend, ScanKey};
-pub use column::{Column, ColumnSet, Eq, JoinSpec, NonNull, References, Unique};
+pub use column::{Column, ColumnSet, Eq, JoinSpec, NonNull, References, Unique, UniqueColumns};
 pub use edge::{EdgeColor, MigrationEdge, RegisteredEdge, RunFn, shadow_name};
 pub use entity::{Entity, Id};
 pub use error::MigrateError;
@@ -78,8 +78,8 @@ pub use runner::{
 };
 pub use source::{Grouped, GroupedFk, Source, TableRef, table_ref};
 pub use table::{
-    AsSqlKind, ColumnDef, ColumnDefault, Generation, Json, Keyed, Origin, Produced, Root, Schema,
-    SqlKind, SqlValue, Table,
+    AsSqlKind, ColumnDef, ColumnDefault, Generation, IndexDef, Json, Keyed, Origin, Produced, Root,
+    Schema, SqlKind, SqlValue, Table, TableIndexes,
 };
 
 #[cfg(feature = "derive")]

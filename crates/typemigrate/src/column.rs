@@ -66,24 +66,32 @@ macro_rules! column_set_tuples {
 }
 column_set_tuples!((C2), (C2, C3), (C2, C3, C4));
 
-/// A marker TUPLE is unique iff it is its table's declared `#[key]` —
-/// witnessed by the `Keyed` impl the derive emits on the (local) struct.
-/// This rule lives here because the derive cannot emit `Unique` for a
-/// tuple downstream: tuples are ALWAYS foreign under the orphan rules
-/// (E0117), regardless of their components. Inverting the dependency —
-/// being the key GRANTS uniqueness — is also exactly what PRIMARY KEY
-/// means.
-macro_rules! keyed_tuple_unique {
+/// The witness that a table enforces uniqueness over a column set: the
+/// composite `#[key]` and `#[unique_index]` both emit it, and a manual
+/// `TableIndexes` impl writes it beside its `IndexDef::unique` entry
+/// (whose bound requires it). ONE witness trait, deliberately: `Unique`
+/// for a tuple is granted by exactly one blanket rule below, and two
+/// rules over the same tuple `Self` would be E0119 regardless of their
+/// where-clauses (the conservative-overlap wall).
+pub trait UniqueColumns<S: ColumnSet<Table = Self>>: Table {}
+
+/// A marker TUPLE is unique iff its table witnesses it via
+/// [`UniqueColumns`]. This rule lives here because the derive cannot emit
+/// `Unique` for a tuple downstream: tuples are ALWAYS foreign under the
+/// orphan rules (E0117), regardless of their components. Inverting the
+/// dependency — the table-level declaration GRANTS the tuple its
+/// uniqueness — is also exactly what PRIMARY KEY / UNIQUE INDEX mean.
+macro_rules! unique_columns_tuple {
     ($( ($($c:ident),+) ),+ $(,)?) => {$(
         impl<C1: Column, $($c: Column<Table = C1::Table>),+> Unique for (C1, $($c),+)
         where
-            (C1, $($c),+): ColumnSet,
-            C1::Table: crate::table::Keyed<Key = (C1, $($c),+)>,
+            (C1, $($c),+): ColumnSet<Table = C1::Table>,
+            C1::Table: UniqueColumns<(C1, $($c),+)>,
         {
         }
     )+};
 }
-keyed_tuple_unique!((C2), (C2, C3), (C2, C3, C4));
+unique_columns_tuple!((C2), (C2, C3), (C2, C3, C4));
 
 /// Compile-time evidence that a [`ColumnSet`]'s values are unique, emitted
 /// by `#[derive(Table)]` for `#[key]` and `#[unique]` fields (the same

@@ -151,6 +151,7 @@ impl Table for UserV1 {
                     references: None,
                 },
             ],
+            indexes: &[],
         }
     }
 }
@@ -200,6 +201,7 @@ impl Table for UserV2 {
                     references: None,
                 },
             ],
+            indexes: &[],
         }
     }
 }
@@ -240,6 +242,7 @@ impl Table for UserV3 {
                     references: None,
                 },
             ],
+            indexes: &[],
         }
     }
 }
@@ -290,6 +293,7 @@ impl Table for Address {
                     references: None,
                 },
             ],
+            indexes: &[],
         }
     }
 }
@@ -350,6 +354,7 @@ impl Table for UserV4 {
                     references: None,
                 },
             ],
+            indexes: &[],
         }
     }
 }

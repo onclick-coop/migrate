@@ -623,6 +623,7 @@ where
                 .expect("a root always has an outgoing edge");
             let mut cx = B::begin(self.conn)?;
             B::execute(&mut cx, &B::create_table_sql(&schema, None, &[]), &[])?;
+            create_indexes::<B>(&mut cx, &schema)?;
             B::execute(
                 &mut cx,
                 &format!(
@@ -780,6 +781,14 @@ where
         let renamed: Vec<&str> = step.targets.iter().map(|t| t.table).collect();
         B::fk_finish_swap(&mut cx, fk_state, &renamed, &step.drops)?;
 
+        // Declared indexes, recreated post-swap: the shadow bulk-loaded
+        // unindexed (faster), and the old table's identically-named indexes
+        // died with its DROP, so deterministic names are free. UNIQUE
+        // entries enforce here — duplicate migrated data fails the step.
+        for &ei in &step.edges {
+            create_indexes::<B>(&mut cx, &(graph.edges()[ei].schema)())?;
+        }
+
         // Ledger: append the log row and materialize the new frontier in the
         // same transaction, so neither can drift from the data.
         Self::append_ledger(
@@ -874,6 +883,11 @@ where
         let renamed: Vec<&str> = step.sources.iter().map(|s| s.table).collect();
         B::fk_finish_swap(&mut cx, fk_state, &renamed, &step.creates)?;
 
+        // The SOURCE versions' declared indexes come back with them.
+        for &ri in &step.reverse_edges {
+            create_indexes::<B>(&mut cx, &(graph.edges()[ri].schema)())?;
+        }
+
         Self::append_ledger(
             &prefix,
             &mut cx,
@@ -941,6 +955,35 @@ struct LatestLogRow {
     direction: String,
     code_hash: String,
     run_id: i64,
+}
+
+/// `CREATE [UNIQUE] INDEX` statements for a schema's declared indexes —
+/// identical syntax across all three dialects, so this is plain portable
+/// SQL rather than a Backend method. Names are deterministic; the previous
+/// incarnation died with the dropped table.
+fn create_indexes<B: Backend>(
+    cx: &mut B::Cx<'_>,
+    schema: &crate::table::Schema,
+) -> Result<(), MigrateError> {
+    for index in schema.indexes {
+        let name = format!("tm_{}_{}_idx", schema.table, index.columns.join("_"));
+        let columns = index
+            .columns
+            .iter()
+            .map(|c| format!("\"{c}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unique = if index.unique { "UNIQUE " } else { "" };
+        B::execute(
+            cx,
+            &format!(
+                "CREATE {unique}INDEX \"{name}\" ON \"{}\" ({columns})",
+                schema.table
+            ),
+            &[],
+        )?;
+    }
+    Ok(())
 }
 
 /// Schemas of the step's SOURCE versions (the shapes being dropped on the

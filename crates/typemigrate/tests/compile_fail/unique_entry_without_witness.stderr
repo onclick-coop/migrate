@@ -1,0 +1,19 @@
+error[E0277]: the trait bound `Thing: UniqueColumns<(a, b)>` is not satisfied
+  --> tests/compile_fail/unique_entry_without_witness.rs:20:30
+   |
+20 |         &[IndexDef::unique::<Thing, (thing::a, thing::b)>()];
+   |                              ^^^^^ unsatisfied trait bound
+   |
+help: the trait `UniqueColumns<(a, b)>` is not implemented for `Thing`
+  --> tests/compile_fail/unique_entry_without_witness.rs:11:1
+   |
+11 | struct Thing {
+   | ^^^^^^^^^^^^
+note: required by a bound in `IndexDef::unique`
+  --> src/table.rs
+   |
+   |     pub const fn unique<T, S>() -> Self
+   |                  ------ required by a bound in this associated function
+...
+   |         T: crate::column::UniqueColumns<S>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `IndexDef::unique`

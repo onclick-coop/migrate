@@ -16,6 +16,7 @@ fn schema_stub() -> Schema {
     Schema {
         table: "stub",
         columns: vec![],
+        indexes: &[],
     }
 }
 

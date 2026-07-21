@@ -19,7 +19,18 @@ use syn::{Data, DeriveInput, Fields, LitStr, parse_macro_input};
 /// (`type On = Eq<user_v3::id, address::user_id>`).
 #[proc_macro_derive(
     Table,
-    attributes(table, version, key, generation, root, unique, default, references)
+    attributes(
+        table,
+        version,
+        key,
+        generation,
+        root,
+        unique,
+        default,
+        references,
+        indexes,
+        unique_index
+    )
 )]
 pub fn derive_table(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -43,8 +54,17 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let mut version_id: Option<LitStr> = None;
     let mut generation: Option<GenerationDecl> = None;
     let mut is_root = false;
+    let mut manual_indexes = false;
+    let mut unique_index_groups: Vec<Vec<syn::Ident>> = Vec::new();
     for attr in &input.attrs {
-        if attr.path().is_ident("root") {
+        if attr.path().is_ident("indexes") {
+            manual_indexes = true;
+        } else if attr.path().is_ident("unique_index") {
+            let fields = attr.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_separated_nonempty,
+            )?;
+            unique_index_groups.push(fields.into_iter().collect());
+        } else if attr.path().is_ident("root") {
             is_root = true;
         } else if attr.path().is_ident("generation") {
             generation = Some(attr.parse_args()?);
@@ -365,10 +385,9 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 .iter()
                 .map(|f| f.ident.as_ref().expect("named field"))
                 .collect();
-            // The tuple's Unique evidence comes from the crate's
-            // keyed-tuple rule (tuples are always foreign under the orphan
-            // rules, so it cannot be emitted here) — the Keyed impl below
-            // IS the witness.
+            // The tuple's Unique evidence flows through the UniqueColumns
+            // witness emitted alongside (tuples are always foreign under
+            // the orphan rules, so Unique itself cannot be emitted here).
             Some(quote! {
                 impl ::typemigrate::Keyed for #ident {
                     type Key = (#(#marker_mod::#key_idents),*);
@@ -377,8 +396,74 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
     };
 
+    // ---- indexes ----
+    if manual_indexes && !unique_index_groups.is_empty() {
+        return Err(syn::Error::new_spanned(
+            ident,
+            "#[indexes] (manual TableIndexes impl) and #[unique_index(..)] cannot be combined: \
+             add an `IndexDef::unique` entry to your TableIndexes impl and write the matching \
+             `impl UniqueColumns<..>` yourself",
+        ));
+    }
+    for group in &unique_index_groups {
+        if group.len() < 2 {
+            return Err(syn::Error::new_spanned(
+                &group[0],
+                "#[unique_index] is for composite indexes: a single-column unique is \
+                 #[unique] on the field",
+            ));
+        }
+        for name in group {
+            let Some(field) = fields.iter().find(|f| f.ident.as_ref() == Some(name)) else {
+                return Err(syn::Error::new_spanned(
+                    name,
+                    format!("#[unique_index] names unknown field `{name}`"),
+                ));
+            };
+            if is_option(&field.ty) {
+                return Err(syn::Error::new_spanned(
+                    name,
+                    "#[unique_index] fields cannot be Option: composite column sets are \
+                     non-null (and UNIQUE over NULLs would hollow the evidence)",
+                ));
+            }
+        }
+    }
+    // One token, two channels: each #[unique_index] group emits the DDL
+    // entry AND the UniqueColumns witness (which grants the marker tuple
+    // its Unique evidence) — they cannot drift.
+    let unique_witnesses = unique_index_groups.iter().map(|group| {
+        quote! {
+            impl ::typemigrate::UniqueColumns<(#(#marker_mod::#group),*)> for #ident {}
+        }
+    });
+    let composite_key_witness = (key_fields.len() > 1).then(|| {
+        let key_idents: Vec<_> = key_fields
+            .iter()
+            .map(|f| f.ident.as_ref().expect("named field"))
+            .collect();
+        quote! {
+            impl ::typemigrate::UniqueColumns<(#(#marker_mod::#key_idents),*)> for #ident {}
+        }
+    });
+    let indexes_impl = (!manual_indexes).then(|| {
+        let entries = unique_index_groups.iter().map(|group| {
+            quote! {
+                ::typemigrate::IndexDef::unique::<#ident, (#(#marker_mod::#group),*)>()
+            }
+        });
+        quote! {
+            impl ::typemigrate::TableIndexes for #ident {
+                const INDEXES: &'static [::typemigrate::IndexDef] = &[ #(#entries),* ];
+            }
+        }
+    });
+
     Ok(quote! {
         #generation_impl
+        #indexes_impl
+        #(#unique_witnesses)*
+        #composite_key_witness
 
         impl ::typemigrate::Table for #ident {
             type Origin = #origin;
@@ -389,6 +474,7 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 ::typemigrate::Schema {
                     table: #table_name,
                     columns: ::std::vec![ #(#column_defs),* ],
+                    indexes: <#ident as ::typemigrate::TableIndexes>::INDEXES,
                 }
             }
         }
