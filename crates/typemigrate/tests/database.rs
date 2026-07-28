@@ -19,21 +19,25 @@ impl typemigrate::Entity for Users {
 }
 
 #[derive(Table)]
-#[root]
 #[table = "users"]
 struct UserV1 {
     #[key]
     id: Id<Users>,
     name: String,
 }
+impl typemigrate::Generation for UserV1 {
+    type After = typemigrate::Root;
+}
 
 #[derive(Table)]
-#[generation(after = UserV1)]
 #[table = "users"]
 struct UserV2 {
     #[key]
     id: Id<Users>,
     display_name: String,
+}
+impl typemigrate::Generation for UserV2 {
+    type After = UserV1;
 }
 
 impl Migrate for UserV2 {
@@ -68,22 +72,26 @@ impl Database for AppDb {
 // ---- database two: an audit store, own prefix, own tables ----
 
 #[derive(Table)]
-#[root]
 #[table = "events"]
 struct EventV1 {
     #[key]
     id: i64,
     what: String,
 }
+impl typemigrate::Generation for EventV1 {
+    type After = typemigrate::Root;
+}
 
 #[derive(Table)]
-#[generation(after = EventV1)]
 #[table = "events"]
 struct EventV2 {
     #[key]
     id: i64,
     what: String,
     source: String,
+}
+impl typemigrate::Generation for EventV2 {
+    type After = EventV1;
 }
 
 impl Migrate for EventV2 {

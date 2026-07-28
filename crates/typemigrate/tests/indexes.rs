@@ -19,7 +19,6 @@ use typemigrate::{
 };
 
 #[derive(Table)]
-#[root]
 #[table = "accounts"]
 #[unique_index(org_id, email)]
 struct AccountV1 {
@@ -28,9 +27,11 @@ struct AccountV1 {
     org_id: i64,
     email: String,
 }
+impl typemigrate::Generation for AccountV1 {
+    type After = typemigrate::Root;
+}
 
 #[derive(Table)]
-#[root]
 #[table = "logins"]
 struct Login {
     #[key]
@@ -39,12 +40,14 @@ struct Login {
     org_id: i64,
     email: String,
 }
+impl typemigrate::Generation for Login {
+    type After = typemigrate::Root;
+}
 
 /// The manual trait surface: full declaration in a normal, type-checked
 /// impl. `IndexDef::unique`'s bound will not compile without the
 /// `UniqueColumns` witness below.
 #[derive(Table)]
-#[generation(after = AccountV1)]
 #[table = "accounts"]
 #[indexes]
 struct AccountV2 {
@@ -53,6 +56,9 @@ struct AccountV2 {
     org_id: i64,
     email: String,
     login_count: i64,
+}
+impl typemigrate::Generation for AccountV2 {
+    type After = AccountV1;
 }
 
 impl UniqueColumns<(account_v2::org_id, account_v2::email)> for AccountV2 {}

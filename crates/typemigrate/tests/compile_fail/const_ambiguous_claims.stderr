@@ -20,7 +20,7 @@ note: inside `validate::<769>`
   | |_____________- in this macro invocation
 
 note: erroneous constant encountered
-  --> tests/compile_fail/const_ambiguous_claims.rs:64:15
+  --> tests/compile_fail/const_ambiguous_claims.rs:72:15
    |
-64 | const _: () = <BadDb as typemigrate::Database>::VALID;
+72 | const _: () = <BadDb as typemigrate::Database>::VALID;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -52,8 +52,6 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
     let mut table_name: Option<LitStr> = None;
     let mut version_id: Option<LitStr> = None;
-    let mut generation: Option<GenerationDecl> = None;
-    let mut is_root = false;
     let mut manual_indexes = false;
     let mut unique_index_groups: Vec<Vec<syn::Ident>> = Vec::new();
     for attr in &input.attrs {
@@ -64,10 +62,6 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_separated_nonempty,
             )?;
             unique_index_groups.push(fields.into_iter().collect());
-        } else if attr.path().is_ident("root") {
-            is_root = true;
-        } else if attr.path().is_ident("generation") {
-            generation = Some(attr.parse_args()?);
         } else if attr.path().is_ident("table") {
             if let syn::Meta::NameValue(nv) = &attr.meta
                 && let syn::Expr::Lit(lit) = &nv.value
@@ -94,41 +88,14 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         .map(|s| s.value())
         .unwrap_or_else(|| ident.to_string());
 
-    // The generation witness label. Roots (`#[root]`) are generation 1
-    // automatically; produced tables get theirs from `#[migration]` on the
-    // producing Migrate impl (max of From + 1); the `#[generation(..)]`
-    // forms cover manifest-style registration. Nothing here means the
-    // derive emits only the projection and someone else must implement
-    // `Generation` (a missing impl fails with a guiding diagnostic).
-    if is_root && generation.is_some() {
-        return Err(syn::Error::new_spanned(
-            ident,
-            "#[root] and #[generation(..)] are mutually exclusive: roots are generation 1 \
-             automatically",
-        ));
-    }
-    let origin = if is_root {
-        quote! { ::typemigrate::Root }
-    } else {
-        quote! { ::typemigrate::Produced }
-    };
-    let generation_impl = match (&generation, is_root) {
-        (_, true) => Some(quote! {
-            impl ::typemigrate::Generation for #ident {
-                const VALUE: u32 = 1;
-            }
-        }),
-        (Some(GenerationDecl::Literal(lit)), _) => Some(quote! {
-            impl ::typemigrate::Generation for #ident {
-                const VALUE: u32 = #lit;
-            }
-        }),
-        (Some(GenerationDecl::After(parent)), _) => Some(quote! {
-            impl ::typemigrate::Generation for #ident {
-                const VALUE: u32 = <#parent as ::typemigrate::Table>::GENERATION + 1;
-            }
-        }),
-        (None, false) => None,
+    // Position in history comes from a plain `Generation` trait impl
+    // (`type After = ...`, grounding at Root) or from `#[migration]`; the
+    // derive emits only projections. Origin is DERIVED from the ordinal via
+    // the IsRoot const bridge: generation 1 is a root, by arithmetic —
+    // root-ness is a theorem of the After chain, not a coupled declaration.
+    let origin = quote! {
+        <::typemigrate::IsRoot<{ <#ident as ::typemigrate::Generation>::VALUE == 1 }>
+            as ::typemigrate::OriginSelect>::Out
     };
 
     let fields = match &input.data {
@@ -460,7 +427,6 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     });
 
     Ok(quote! {
-        #generation_impl
         #indexes_impl
         #(#unique_witnesses)*
         #composite_key_witness
@@ -568,29 +534,6 @@ impl syn::parse::Parse for DefaultDecl {
     }
 }
 
-/// `#[generation(3)]` or `#[generation(after = UserV2)]`.
-enum GenerationDecl {
-    Literal(syn::LitInt),
-    After(Box<syn::Type>),
-}
-
-impl syn::parse::Parse for GenerationDecl {
-    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-        if input.peek(syn::LitInt) {
-            return Ok(Self::Literal(input.parse()?));
-        }
-        let ident: syn::Ident = input.parse()?;
-        if ident != "after" {
-            return Err(syn::Error::new_spanned(
-                ident,
-                "expected #[generation(n)] or #[generation(after = Type)]",
-            ));
-        }
-        input.parse::<syn::Token![=]>()?;
-        Ok(Self::After(Box::new(input.parse()?)))
-    }
-}
-
 fn is_option(ty: &syn::Type) -> bool {
     if let syn::Type::Path(path) = ty
         && let Some(segment) = path.path.segments.last()
@@ -664,6 +607,22 @@ fn expand_migration(
         ));
     }
     let self_ty = &item.self_ty;
+    // The literal `From` type, read off the impl's own items. The emitted
+    // VALUE must NOT project through `<Self as Migrate>::From`: resolving
+    // the Migrate impl checks its `Table<Origin = Produced>` bound, Origin
+    // is derived from the generation ordinal, and the ordinal would need
+    // Migrate::From again — a query cycle (E0391). Naming the type
+    // directly breaks it.
+    let from_ty = item
+        .items
+        .iter()
+        .find_map(|it| match it {
+            syn::ImplItem::Type(t) if t.ident == "From" => Some(&t.ty),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            syn::Error::new_spanned(&item.self_ty, "#[migration] impl must declare `type From`")
+        })?;
     let trait_ident = &trait_path
         .segments
         .last()
@@ -683,8 +642,10 @@ fn expand_migration(
                 // a coherence error — over-specification; a derivation cycle
                 // is a cyclic constant, rejected by rustc.)
                 impl ::typemigrate::Generation for #self_ty {
-                    const VALUE: u32 = <<#self_ty as ::typemigrate::Migrate>::From
-                        as ::typemigrate::Source>::MAX_GENERATION + 1;
+                    // Inert: VALUE is overridden with the derived ordinal.
+                    type After = ::typemigrate::Root;
+                    const VALUE: u32 =
+                        <#from_ty as ::typemigrate::Source>::MAX_GENERATION + 1;
                 }
                 // Vacuous for the derived value above, but it cross-checks
                 // explicitly declared generations that have gone stale.

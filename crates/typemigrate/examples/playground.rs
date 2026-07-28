@@ -70,16 +70,17 @@ mod migrations {
     use super::{Books, Users};
 
     #[derive(Table)]
-    #[root] // a chain root: generation 1 automatically, cannot be a Migrate target
     #[table = "users"]
     pub(super) struct UserV1 {
         #[key]
         pub(super) id: Id<Users>,
         pub(super) name: String,
     }
+    impl typemigrate::Generation for UserV1 {
+        type After = typemigrate::Root;
+    }
 
     #[derive(Table)]
-    #[generation(after = UserV1)]
     #[table = "users"]
     pub(super) struct UserV2 {
         #[key]
@@ -87,15 +88,20 @@ mod migrations {
         pub(super) name: String,
         pub(super) shouty_name: String,
     }
+    impl typemigrate::Generation for UserV2 {
+        type After = UserV1;
+    }
 
     #[derive(Table)]
-    #[generation(after = UserV2)]
     #[table = "users"]
     pub(super) struct UserV3 {
         #[key]
         pub(super) id: Id<Users>,
         pub(super) name: String,
         pub(super) display_name: String,
+    }
+    impl typemigrate::Generation for UserV3 {
+        type After = UserV2;
     }
 
     impl Migrate for UserV3 {
@@ -123,7 +129,6 @@ mod migrations {
     }
 
     #[derive(Table)]
-    #[root] // root of the books chain
     #[table = "books"]
     pub(super) struct BooksV1 {
         #[key]
@@ -131,15 +136,20 @@ mod migrations {
         pub(super) name: String,
         pub(super) author: Id<Users>,
     }
+    impl typemigrate::Generation for BooksV1 {
+        type After = typemigrate::Root;
+    }
 
     #[derive(Table)]
-    #[generation(after = BooksV1)]
     #[table = "books"]
     pub(super) struct BooksV2 {
         #[key]
         pub(super) id: Id<Books>,
         pub(super) name: String,
         pub(super) author: Id<Users>,
+    }
+    impl typemigrate::Generation for BooksV2 {
+        type After = BooksV1;
     }
 
     impl Migrate for BooksV2 {

@@ -16,11 +16,13 @@ mod billing {
 
     #[allow(dead_code)]
     #[derive(Table)]
-    #[root]
     #[table = "billing_settings"]
     pub struct SettingsV0 {
         #[key]
         id: Id<Settings>,
+    }
+    impl typemigrate::Generation for SettingsV0 {
+        type After = typemigrate::Root;
     }
 
     #[allow(dead_code)]
@@ -55,11 +57,13 @@ mod notifications {
 
     #[allow(dead_code)]
     #[derive(Table)]
-    #[root]
     #[table = "notification_settings"]
     pub struct SettingsV0 {
         #[key]
         id: Id<Settings>,
+    }
+    impl typemigrate::Generation for SettingsV0 {
+        type After = typemigrate::Root;
     }
 
     // Same struct name as billing's — a different TYPE, but the same

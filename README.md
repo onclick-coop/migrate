@@ -6,22 +6,25 @@ transform rows in ordinary Rust, and **all orchestration is derived from the
 graph of impls — never declared**.
 
 ```rust
-use typemigrate::{Database, Entity, Id, IntoRows, Migrate, Migrator, Postgres, Table, Up};
+use typemigrate::{
+    Database, Entity, Generation, Id, IntoRows, Migrate, Migrator, Postgres, Root, Table, Up,
+};
 
 struct Users;
 impl Entity for Users { type Raw = i64; }
 
 #[derive(Table)]
-#[root]                      // chain root: created at genesis
 #[table = "users"]
 struct UserV1 {
     #[key]
     id: Id<Users>,
     name: String,
 }
+// Position in history is a one-line trait impl; chains ground at the
+// primordial Root sentinel (a fan-in writes `type After = (A, B)`).
+impl Generation for UserV1 { type After = Root; }
 
 #[derive(Table)]
-#[generation(after = UserV1)]
 #[table = "users"]
 struct UserV2 {
     #[key]
@@ -29,6 +32,7 @@ struct UserV2 {
     name: String,
     display_name: String,
 }
+impl Generation for UserV2 { type After = UserV1; }
 
 impl Migrate for UserV2 {
     type From = UserV1;
@@ -73,14 +77,14 @@ ceiling:
 | ids don't cross entities | compile | `Id<Users> ≠ Id<Books>` (same wire type) |
 | one producer per version struct | compile | trait coherence (`Migrate` is one impl per type) |
 | databases cannot be cross-wired | compile | `Migrator<Db>` — graph, frontier, prefix, and connection type all come from `Db` |
-| version-level migration cycles | `cargo check` | generation witness (checked local certificate) |
+| version-level migration cycles | `cargo check` | `Generation` chains ground at the `Root` sentinel; a cycle is a cyclic constant (E0391) |
 | every graph rule + frontier == heads | `cargo check` | `Database::VALID` — full validation in const eval, forced by `Migrator::new` |
 | every graph rule (registry style) | CI | `MigrationGraph::from_registry()` in a test |
 | declared frontier == database | runtime (startup) | `Migrator::check_frontier` |
 | database reality (locks, swaps, ledger) | runtime | the runner |
 
 The "must NOT compile" half of every claim is pinned by a trybuild suite
-(29 compile-fail cases).
+(30 compile-fail cases).
 
 ## Feature tour
 

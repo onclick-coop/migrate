@@ -20,7 +20,7 @@ note: inside `validate::<769>`
   | |_________- in this macro invocation
 
 note: erroneous constant encountered
-  --> tests/compile_fail/const_step_cycle.rs:77:15
+  --> tests/compile_fail/const_step_cycle.rs:86:15
    |
-77 | const _: () = <BadDb as typemigrate::Database>::VALID;
+86 | const _: () = <BadDb as typemigrate::Database>::VALID;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

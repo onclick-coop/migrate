@@ -1,7 +1,7 @@
 error[E0271]: type mismatch resolving `<(region, org_id) as ColumnSet>::SqlType == (i64, String)`
-  --> tests/compile_fail/composite_type_mismatch.rs:40:15
+  --> tests/compile_fail/composite_type_mismatch.rs:46:15
    |
-40 |     type On = Eq<(member_v1::org_id, member_v1::region), (visit::region, visit::org_id)>;
+46 |     type On = Eq<(member_v1::org_id, member_v1::region), (visit::region, visit::org_id)>;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `(i64, String)`, found `(String, i64)`
    |
    = note: expected tuple `(i64, String)`

@@ -13,12 +13,14 @@ impl Entity for Widgets {
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[root]
 #[table = "widgets"]
 struct WidgetV1 {
     #[key]
     id: Id<Widgets>,
     name: String,
+}
+impl typemigrate::Generation for WidgetV1 {
+    type After = typemigrate::Root;
 }
 
 #[allow(dead_code)]

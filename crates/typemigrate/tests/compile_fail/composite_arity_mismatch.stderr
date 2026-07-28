@@ -1,13 +1,13 @@
 error[E0271]: type mismatch resolving `<org_id as ColumnSet>::SqlType == (i64, i64)`
-  --> tests/compile_fail/composite_arity_mismatch.rs:38:15
+  --> tests/compile_fail/composite_arity_mismatch.rs:44:15
    |
-38 |     type On = Eq<(member_v1::org_id, member_v1::user_id), visit::org_id>;
+44 |     type On = Eq<(member_v1::org_id, member_v1::user_id), visit::org_id>;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<org_id as ColumnSet>::SqlType == (i64, i64)`
    |
 note: expected this to be `(i64, i64)`
-  --> tests/compile_fail/composite_arity_mismatch.rs:22:13
+  --> tests/compile_fail/composite_arity_mismatch.rs:23:13
    |
-22 |     org_id: i64,
+23 |     org_id: i64,
    |             ^^^
    = note: expected tuple `(i64, i64)`
                found type `i64`

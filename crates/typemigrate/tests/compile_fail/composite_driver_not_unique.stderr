@@ -1,7 +1,7 @@
 error[E0277]: the trait bound `MemberV1: UniqueColumns<(member_v1::org_id, member_v1::role)>` is not satisfied
-  --> tests/compile_fail/composite_driver_not_unique.rs:43:15
+  --> tests/compile_fail/composite_driver_not_unique.rs:49:15
    |
-43 |     type On = Eq<(member_v1::org_id, member_v1::role), (visit::org_id, visit::role)>;
+49 |     type On = Eq<(member_v1::org_id, member_v1::role), (visit::org_id, visit::role)>;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `UniqueColumns<(member_v1::org_id, member_v1::role)>` is not implemented for `MemberV1`

@@ -1,7 +1,7 @@
 error[E0277]: the trait bound `name: Unique` is not satisfied
-  --> tests/compile_fail/non_unique_join_driver.rs:36:15
+  --> tests/compile_fail/non_unique_join_driver.rs:45:15
    |
-36 |     type On = Eq<country::name, event::country_name>;
+45 |     type On = Eq<country::name, event::country_name>;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `Unique` is not implemented for `name`
@@ -22,4 +22,22 @@ note: required by a bound in `typemigrate::Migrate::On`
    |
    |     type On: JoinSpec<Self::From>;
    |              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Migrate::On`
+   = note: this error originates in the derive macro `Table` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0271]: type mismatch resolving `<Summary as Table>::Origin == Produced`
+  --> tests/compile_fail/non_unique_join_driver.rs:42:18
+   |
+42 | impl Migrate for Summary {
+   |                  ^^^^^^^ type mismatch resolving `<Summary as Table>::Origin == Produced`
+   |
+note: expected this to be `Produced`
+  --> tests/compile_fail/non_unique_join_driver.rs:31:10
+   |
+31 | #[derive(Table)]
+   |          ^^^^^
+note: required by a bound in `Migrate`
+  --> src/migrate.rs
+   |
+   | pub trait Migrate: Table<Origin = crate::table::Produced> {
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Migrate`
    = note: this error originates in the derive macro `Table` (in Nightly builds, run with -Z macro-backtrace for more info)

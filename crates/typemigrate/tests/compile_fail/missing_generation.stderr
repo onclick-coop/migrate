@@ -9,4 +9,12 @@ help: the trait `Generation` is not implemented for `Widget`
   |
 9 | struct Widget {
   | ^^^^^^^^^^^^^
-  = note: tables produced by a migration get one from `#[migration]` on their `Migrate` impl; roots (and manifest-style tables) declare `#[generation(n)]` or `#[generation(after = Parent)]` on the struct
+  = note: declare its position in history: `impl Generation for Widget { type After = Parent; }` — `After = Root` for a chain root, a PAIR for a fan-in (pairs nest for wider fan-ins: `((A, B), C)`) — or let `#[migration]` on its `Migrate` impl derive it
+help: the following other types implement trait `Generation`
+ --> src/table.rs
+  |
+  | impl Generation for Root {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^ `Root`
+...
+  | impl<T1: Generation, T2: Generation> Generation for (T1, T2) {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(T1, T2)`

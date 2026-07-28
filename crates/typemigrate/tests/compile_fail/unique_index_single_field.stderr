@@ -1,5 +1,5 @@
 error: #[unique_index] is for composite indexes: a single-column unique is #[unique] on the field
- --> tests/compile_fail/unique_index_single_field.rs:8:16
+ --> tests/compile_fail/unique_index_single_field.rs:7:16
   |
-8 | #[unique_index(slug)]
+7 | #[unique_index(slug)]
   |                ^^^^

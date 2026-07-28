@@ -9,21 +9,25 @@ impl typemigrate::Entity for Users {
 }
 
 #[derive(Table)]
-#[root]
 #[table = "users"]
 struct UserV1 {
     #[key]
     id: Id<Users>,
     name: String,
 }
+impl typemigrate::Generation for UserV1 {
+    type After = typemigrate::Root;
+}
 
 #[derive(Table)]
-#[generation(after = UserV1)]
 #[table = "users"]
 struct UserV2 {
     #[key]
     id: Id<Users>,
     display_name: String,
+}
+impl typemigrate::Generation for UserV2 {
+    type After = UserV1;
 }
 
 impl Migrate for UserV2 {

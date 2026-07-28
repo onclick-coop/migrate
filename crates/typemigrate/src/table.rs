@@ -257,37 +257,95 @@ pub trait Table: Sized + 'static {
     /// claim: wrong numbers either fail the build or are harmless
     /// relabelings; no assignment lets a cycle compile.
     ///
-    /// Developers normally never write a number: `#[migration]` derives it
-    /// from the migration itself (max of the `From` tables + 1, via
-    /// [`Generation`]); only roots declare `#[generation(n)]`. Deliberately
-    /// NOT part of ledger identity — renumbering is meaningless and must
-    /// stay safe.
+    /// Developers normally never write a number: the [`Generation`] impl
+    /// names a predecessor (`type After = ...`, grounding at `Root`) or
+    /// `#[migration]` derives it from the migration itself (max of the
+    /// `From` tables + 1). Deliberately NOT part of ledger identity —
+    /// renumbering is meaningless and must stay safe.
     const GENERATION: u32;
 
     fn schema() -> Schema;
 }
 
-/// Where a table's generation number comes from. `#[derive(Table)]` emits
-/// `GENERATION` as a projection through this trait, so the value can be
-/// supplied by whichever macro knows it:
+/// A version's position in its table's history: every version comes
+/// `After` something, and the chain grounds at the primordial [`Root`]
+/// sentinel (generation 0). A plain one-line trait impl is the whole
+/// declaration — no attribute, no macro:
 ///
-/// - `#[migration]` on the producing `Migrate` impl (the normal case):
-///   `max(From generations) + 1` — writing the migration IS declaring the
-///   generation.
-/// - `#[generation(n)]` / `#[generation(after = Parent)]` on the struct
-///   (roots, or manifest-style registration without `#[migration]`).
+/// ```ignore
+/// impl Generation for UserV1 { type After = Root; }                // a root
+/// impl Generation for UserV2 { type After = UserV1; }              // a chain link
+/// impl Generation for UserV4 { type After = (UserV3, Address); }   // a fan-in: max + 1
+/// ```
 ///
-/// Declaring both is a coherence error (over-specification); declaring
-/// neither fails with the note below. A cyclic derivation (`A` from `B`
-/// from `A`) is a cyclic constant, which rustc rejects outright.
+/// The ordinal is the defaulted associated const: one past `After`'s
+/// generation (a pair takes the max of its components; pairs nest for
+/// wider fan-ins). Override `VALUE`
+/// to jump
+/// numbers (adoption gaps) while still naming the true predecessor.
+/// Registry-style code never writes this impl: `#[migration]` on the
+/// producing `Migrate` impl emits it (`max(From generations) + 1` —
+/// writing the migration IS declaring the generation).
+///
+/// `#[derive(Table)]` emits `GENERATION` as a projection through this
+/// trait, and derives [`Table::Origin`] from the ordinal (generation 1 is
+/// a root, by arithmetic: the witness makes anything produced strictly
+/// greater). A cyclic `After` chain is a cyclic constant, which rustc
+/// rejects outright.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no generation",
-    note = "tables produced by a migration get one from `#[migration]` on their `Migrate` impl; \
-            roots (and manifest-style tables) declare `#[generation(n)]` or \
-            `#[generation(after = Parent)]` on the struct"
+    note = "declare its position in history: `impl Generation for {Self} {{ type After = \
+            Parent; }}` — `After = Root` for a chain root, a PAIR for a fan-in (pairs nest \
+            for wider fan-ins: `((A, B), C)`) — or let `#[migration]` on its `Migrate` impl \
+            derive it"
 )]
 pub trait Generation {
-    const VALUE: u32;
+    /// The predecessor(s): [`Root`], a version struct, or a tuple of them.
+    type After: Generation;
+    const VALUE: u32 = <Self::After as Generation>::VALUE + 1;
+}
+
+/// The primordial sentinel: history starts after `Root`. (The same type is
+/// the [`Origin`] marker for chain roots — one concept, two views.)
+impl Generation for Root {
+    /// Inert: the overridden `VALUE` means the default body never runs.
+    type After = Root;
+    const VALUE: u32 = 0;
+}
+
+/// The generation of a set of versions is the latest of them — so a
+/// fan-in's `After = (A, B)` computes `max + 1` through the default body.
+///
+/// Deliberately BINARY: because the components are themselves
+/// `Generation`, pairs nest — `After = ((A, B), C)` — so any fan-in width
+/// is expressible through one uniform rule. A single arity teaches that
+/// rule on first contact; flat arities 3..n would teach a wrong model
+/// ("flat tuples work") that cliffs later and mysteriously. (Realistic
+/// width is 2 anyway: `Grouped` joins are binary.)
+impl<T1: Generation, T2: Generation> Generation for (T1, T2) {
+    /// Inert: `VALUE` is overridden.
+    type After = T1;
+    const VALUE: u32 = if T1::VALUE > T2::VALUE {
+        T1::VALUE
+    } else {
+        T2::VALUE
+    };
+}
+
+/// The const->type bridge deriving [`Table::Origin`] from the generation
+/// ordinal: generation 1 is a root, everything later is produced. This is
+/// what lets root-ness be a THEOREM of the `After` chain rather than a
+/// separate declaration the derive would have to keep coupled.
+pub struct IsRoot<const ROOT: bool>;
+
+pub trait OriginSelect {
+    type Out: Origin;
+}
+impl OriginSelect for IsRoot<true> {
+    type Out = Root;
+}
+impl OriginSelect for IsRoot<false> {
+    type Out = Produced;
 }
 
 /// A table with a designated primary key: one of its [`Unique`] columns,

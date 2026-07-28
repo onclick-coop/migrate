@@ -16,7 +16,6 @@ impl Entity for Orgs {
 }
 
 #[derive(Table)]
-#[root]
 #[table = "members"]
 struct MemberV1 {
     #[key]
@@ -25,9 +24,11 @@ struct MemberV1 {
     user_id: i64,
     role: String,
 }
+impl typemigrate::Generation for MemberV1 {
+    type After = typemigrate::Root;
+}
 
 #[derive(Table)]
-#[root]
 #[table = "visits"]
 struct Visit {
     #[key]
@@ -36,9 +37,11 @@ struct Visit {
     org_id: Id<Orgs>,
     user_id: i64,
 }
+impl typemigrate::Generation for Visit {
+    type After = typemigrate::Root;
+}
 
 #[derive(Table)]
-#[generation(after = MemberV1)]
 #[table = "members"]
 struct MemberV2 {
     #[key]
@@ -47,6 +50,9 @@ struct MemberV2 {
     user_id: i64,
     role: String,
     visit_count: i64,
+}
+impl typemigrate::Generation for MemberV2 {
+    type After = MemberV1;
 }
 
 /// Fan-in over the COMPOSITE key: the tuple of markers is the driver (it

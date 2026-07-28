@@ -6,20 +6,25 @@ use typemigrate::{IntoRows, Migrate, Table, migration};
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(1)]
 #[table = "sources"]
 struct SourceV1 {
     #[key]
     id: i64,
 }
+impl typemigrate::Generation for SourceV1 {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 1;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[root]
 #[table = "targets"]
 struct TargetV1 {
     #[key]
     id: i64,
+}
+impl typemigrate::Generation for TargetV1 {
+    type After = typemigrate::Root;
 }
 
 #[migration]

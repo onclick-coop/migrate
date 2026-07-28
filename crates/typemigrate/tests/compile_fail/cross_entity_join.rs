@@ -14,28 +14,37 @@ impl Entity for Venues {
 }
 
 #[derive(Table)]
-#[generation(1)]
 #[table = "countries"]
 struct Country {
     #[key]
     id: Id<Countries>,
 }
+impl typemigrate::Generation for Country {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 1;
+}
 
 #[derive(Table)]
-#[generation(1)]
 #[table = "events"]
 struct Event {
     #[key]
     id: i64,
     venue_id: Id<Venues>,
 }
+impl typemigrate::Generation for Event {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 1;
+}
 
 #[derive(Table)]
-#[generation(1)]
 #[table = "summaries"]
 struct Summary {
     #[key]
     id: i64,
+}
+impl typemigrate::Generation for Summary {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 1;
 }
 
 impl Migrate for Summary {

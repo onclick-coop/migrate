@@ -21,7 +21,7 @@ note: inside `validate::<769>`
   | |_______________________- in this macro invocation
 
 note: erroneous constant encountered
-  --> tests/compile_fail/const_partial_coverage.rs:60:15
+  --> tests/compile_fail/const_partial_coverage.rs:67:15
    |
-60 | const _: () = <BadDb as typemigrate::Database>::VALID;
+67 | const _: () = <BadDb as typemigrate::Database>::VALID;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

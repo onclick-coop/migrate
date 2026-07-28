@@ -5,7 +5,6 @@
 use typemigrate::{IndexDef, Table, TableIndexes};
 
 #[derive(Table)]
-#[root]
 #[table = "things"]
 #[indexes]
 struct Thing {
@@ -13,6 +12,9 @@ struct Thing {
     id: i64,
     a: i64,
     b: i64,
+}
+impl typemigrate::Generation for Thing {
+    type After = typemigrate::Root;
 }
 
 impl TableIndexes for Thing {

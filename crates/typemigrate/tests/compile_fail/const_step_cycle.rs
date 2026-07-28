@@ -6,39 +6,48 @@ use typemigrate::{Eq, Grouped, IntoRows, Migrate, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[root]
 #[table = "a"]
 struct A {
     #[key]
     id: i64,
 }
+impl typemigrate::Generation for A {
+    type After = typemigrate::Root;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(after = A)]
 #[table = "b"]
 struct B {
     #[key]
     id: i64,
 }
+impl typemigrate::Generation for B {
+    type After = A;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(after = B)]
 #[table = "c"]
 struct C {
     #[key]
     id: i64,
     a_id: i64,
 }
+impl typemigrate::Generation for C {
+    type After = B;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(4)]
 #[table = "d"]
 struct D {
     #[key]
     id: i64,
+}
+impl typemigrate::Generation for D {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 4;
 }
 
 impl Migrate for B {

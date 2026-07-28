@@ -83,6 +83,7 @@ pub use table::{
     AsSqlKind, ColumnDef, ColumnDefault, Generation, IndexDef, Json, Keyed, Origin, Produced, Root,
     Schema, SqlKind, SqlValue, Table, TableIndexes,
 };
+pub use table::{IsRoot, OriginSelect};
 
 #[cfg(feature = "derive")]
 pub use typemigrate_derive::{Table, migration};

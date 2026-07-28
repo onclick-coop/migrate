@@ -5,38 +5,46 @@ use typemigrate::{IntoRows, Migrate, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[root]
 #[table = "users"]
 struct UserV1 {
     #[key]
     id: i64,
 }
+impl typemigrate::Generation for UserV1 {
+    type After = typemigrate::Root;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(after = UserV1)]
 #[table = "users"]
 struct UserV2 {
     #[key]
     id: i64,
 }
+impl typemigrate::Generation for UserV2 {
+    type After = UserV1;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[root]
 #[table = "legacy"]
 struct Legacy {
     #[key]
     id: i64,
 }
+impl typemigrate::Generation for Legacy {
+    type After = typemigrate::Root;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(after = Legacy)]
 #[table = "users"]
 struct UsersRebuilt {
     #[key]
     id: i64,
+}
+impl typemigrate::Generation for UsersRebuilt {
+    type After = Legacy;
 }
 
 impl Migrate for UserV2 {

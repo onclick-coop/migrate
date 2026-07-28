@@ -1,0 +1,29 @@
+error[E0391]: cycle detected when simplifying constant for the type system `typemigrate::table::Generation::VALUE`
+ --> src/table.rs
+  |
+  |     const VALUE: u32 = <Self::After as Generation>::VALUE + 1;
+  |     ^^^^^^^^^^^^^^^^
+  |
+note: ...which requires const-evaluating + checking `typemigrate::table::Generation::VALUE`...
+ --> src/table.rs
+  |
+  |     const VALUE: u32 = <Self::After as Generation>::VALUE + 1;
+  |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: ...which requires simplifying constant for the type system `typemigrate::table::Generation::VALUE`...
+ --> src/table.rs
+  |
+  |     const VALUE: u32 = <Self::After as Generation>::VALUE + 1;
+  |     ^^^^^^^^^^^^^^^^
+note: ...which requires const-evaluating + checking `typemigrate::table::Generation::VALUE`...
+ --> src/table.rs
+  |
+  |     const VALUE: u32 = <Self::After as Generation>::VALUE + 1;
+  |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: ...which again requires simplifying constant for the type system `typemigrate::table::Generation::VALUE`, completing the cycle
+note: cycle used when const-evaluating + checking `<impl at $DIR/tests/compile_fail/after_cycle.rs:6:10: 6:15>::Origin::{constant#0}`
+ --> tests/compile_fail/after_cycle.rs:6:10
+  |
+6 | #[derive(Table)]
+  |          ^^^^^
+  = note: see https://rustc-dev-guide.rust-lang.org/overview.html#queries and https://rustc-dev-guide.rust-lang.org/query.html for more information
+  = note: this error originates in the derive macro `Table` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -1,5 +1,5 @@
 error: #[unique_index] names unknown field `emial`
- --> tests/compile_fail/unique_index_unknown_field.rs:8:24
+ --> tests/compile_fail/unique_index_unknown_field.rs:7:24
   |
-8 | #[unique_index(org_id, emial)]
+7 | #[unique_index(org_id, emial)]
   |                        ^^^^^

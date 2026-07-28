@@ -14,30 +14,36 @@ impl typemigrate::Entity for Extras {
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[root]
 #[table = "things"]
 struct ThingV1 {
     #[key]
     id: Id<Things>,
 }
+impl typemigrate::Generation for ThingV1 {
+    type After = typemigrate::Root;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(after = ThingV1)]
 #[table = "things"]
 struct ThingV2 {
     #[key]
     id: Id<Things>,
 }
+impl typemigrate::Generation for ThingV2 {
+    type After = ThingV1;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(after = ThingV1)]
 #[table = "extras"]
 struct ExtraV1 {
     #[key]
     id: Id<Extras>,
     thing: Id<Things>,
+}
+impl typemigrate::Generation for ExtraV1 {
+    type After = ThingV1;
 }
 
 impl Migrate for ThingV2 {

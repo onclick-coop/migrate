@@ -20,7 +20,7 @@ note: inside `validate::<769>`
   | |_____________- in this macro invocation
 
 note: erroneous constant encountered
-  --> tests/compile_fail/const_reverse_unmirrored.rs:56:15
+  --> tests/compile_fail/const_reverse_unmirrored.rs:63:15
    |
-56 | const _: () = <BadDb as typemigrate::Database>::VALID;
+63 | const _: () = <BadDb as typemigrate::Database>::VALID;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

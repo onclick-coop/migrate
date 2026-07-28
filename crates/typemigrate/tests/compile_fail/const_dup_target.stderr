@@ -19,7 +19,7 @@ note: inside `validate::<769>`
   | |_____________________- in this macro invocation
 
 note: erroneous constant encountered
-  --> tests/compile_fail/const_dup_target.rs:55:15
+  --> tests/compile_fail/const_dup_target.rs:61:15
    |
-55 | const _: () = <BadDb as typemigrate::Database>::VALID;
+61 | const _: () = <BadDb as typemigrate::Database>::VALID;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

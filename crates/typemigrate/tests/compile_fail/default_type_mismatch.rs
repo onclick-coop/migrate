@@ -5,13 +5,16 @@
 use typemigrate::Table;
 
 #[derive(Table)]
-#[generation(1)]
 #[table = "things"]
 struct Thing {
     #[key]
     id: i64,
     #[default(42)]
     label: String,
+}
+impl typemigrate::Generation for Thing {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 1;
 }
 
 fn main() {}

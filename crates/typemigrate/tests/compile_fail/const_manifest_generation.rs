@@ -7,20 +7,26 @@ use typemigrate::{IntoRows, Migrate, Table};
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(2)]
 #[table = "things"]
 struct ThingV2 {
     #[key]
     id: i64,
 }
+impl typemigrate::Generation for ThingV2 {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 2;
+}
 
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(1)]
 #[table = "things"]
 struct ThingV1 {
     #[key]
     id: i64,
+}
+impl typemigrate::Generation for ThingV1 {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 1;
 }
 
 impl Migrate for ThingV1 {

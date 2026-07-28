@@ -1,13 +1,13 @@
 error[E0271]: type mismatch resolving `<country_name as ColumnSet>::SqlType == i64`
-  --> tests/compile_fail/mismatched_join_types.rs:36:15
+  --> tests/compile_fail/mismatched_join_types.rs:45:15
    |
-36 |     type On = Eq<country::id, event::country_name>;
+45 |     type On = Eq<country::id, event::country_name>;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<country_name as ColumnSet>::SqlType == i64`
    |
 note: expected this to be `i64`
-  --> tests/compile_fail/mismatched_join_types.rs:22:19
+  --> tests/compile_fail/mismatched_join_types.rs:24:19
    |
-22 |     country_name: String,
+24 |     country_name: String,
    |                   ^^^^^^
    = note: required for `typemigrate::Eq<country::id, country_name>` to implement `JoinSpec<Grouped<Country, Event>>`
 note: required by a bound in `typemigrate::Migrate::On`
@@ -15,3 +15,21 @@ note: required by a bound in `typemigrate::Migrate::On`
    |
    |     type On: JoinSpec<Self::From>;
    |              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Migrate::On`
+
+error[E0271]: type mismatch resolving `<Summary as Table>::Origin == Produced`
+  --> tests/compile_fail/mismatched_join_types.rs:42:18
+   |
+42 | impl Migrate for Summary {
+   |                  ^^^^^^^ type mismatch resolving `<Summary as Table>::Origin == Produced`
+   |
+note: expected this to be `Produced`
+  --> tests/compile_fail/mismatched_join_types.rs:31:10
+   |
+31 | #[derive(Table)]
+   |          ^^^^^
+note: required by a bound in `Migrate`
+  --> src/migrate.rs
+   |
+   | pub trait Migrate: Table<Origin = crate::table::Produced> {
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Migrate`
+   = note: this error originates in the derive macro `Table` (in Nightly builds, run with -Z macro-backtrace for more info)

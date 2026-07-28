@@ -19,7 +19,7 @@ note: inside `check_heads`
   | |_________- in this macro invocation
 
 note: erroneous constant encountered
-  --> tests/compile_fail/database_invalid_frontier.rs:48:15
+  --> tests/compile_fail/database_invalid_frontier.rs:52:15
    |
-48 | const _: () = <AppDb as Database>::VALID;
+52 | const _: () = <AppDb as Database>::VALID;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^

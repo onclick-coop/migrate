@@ -10,7 +10,6 @@ impl Entity for Countries {
 
 #[allow(dead_code)] // fields are only reflected via schema(), never read
 #[derive(Table)]
-#[generation(1)] // no trailing digits in the name: declared explicitly
 #[table = "countries"]
 struct Country {
     #[key]
@@ -18,16 +17,22 @@ struct Country {
     name: String,
     motto: Option<String>,
 }
+impl typemigrate::Generation for Country {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 1;
+}
 
 #[allow(dead_code)] // fields are only reflected via schema(), never read
 #[derive(Table)]
-#[generation(after = Country)] // relative form: parent's generation + 1
 #[table = "countries"]
 #[version(id = "country_v2")]
 struct CountryV2 {
     #[key]
     id: Id<Countries>,
     name: String,
+}
+impl typemigrate::Generation for CountryV2 {
+    type After = Country;
 }
 
 #[test]
@@ -57,8 +62,12 @@ fn derive_respects_version_id_override() {
 
 #[test]
 fn derive_sources_generation_from_attribute_forms() {
-    assert_eq!(Country::GENERATION, 1, "literal #[generation(1)]");
-    assert_eq!(CountryV2::GENERATION, 2, "#[generation(after = Country)]");
+    assert_eq!(
+        Country::GENERATION,
+        1,
+        "After = Root grounds at the sentinel"
+    );
+    assert_eq!(CountryV2::GENERATION, 2, "After = Country: predecessor + 1");
     assert_eq!(<Country as Source>::MIN_GENERATION, 1);
     assert_eq!(<Country as Source>::MAX_GENERATION, 1);
 }
@@ -73,6 +82,9 @@ struct HandRolled {
     id: i64,
 }
 impl typemigrate::Generation for HandRolled {
+    // Naming the true predecessor while overriding the ordinal: the
+    // adoption-gap escape hatch.
+    type After = typemigrate::Root;
     const VALUE: u32 = 7;
 }
 
@@ -124,11 +136,13 @@ mod nested {
     // playground's frontier-gateway experiment.
     #[allow(dead_code)]
     #[derive(Table)]
-    #[root]
     #[table = "things"]
     pub(super) struct ThingV1 {
         #[key]
         pub(super) id: i64,
+    }
+    impl typemigrate::Generation for ThingV1 {
+        type After = typemigrate::Root;
     }
 }
 
@@ -143,14 +157,13 @@ fn root_tables_are_generation_one_automatically() {
     assert_eq!(
         nested::ThingV1::GENERATION,
         1,
-        "#[root] implies generation 1"
+        "After = Root implies generation 1"
     );
 }
 
 // The three per-column attributes: one token each emits DDL + evidence.
 #[allow(dead_code)]
 #[derive(Table)]
-#[generation(1)]
 #[table = "cities"]
 struct City {
     #[key]
@@ -161,6 +174,10 @@ struct City {
     climate: String,
     #[references(Country)]
     country_id: Id<Countries>,
+}
+impl typemigrate::Generation for City {
+    type After = typemigrate::Root;
+    const VALUE: u32 = 1;
 }
 
 #[test]
@@ -192,4 +209,22 @@ fn per_column_attributes_emit_ddl_and_evidence() {
 fn typed_id_keeps_its_wire_representation() {
     // Id<Countries> is a distinct type, but the DDL sees the raw kind.
     assert_eq!(Country::schema().columns[0].kind, SqlKind::BigInt);
+}
+
+#[test]
+fn fan_in_after_pairs_take_max_and_nest() {
+    use typemigrate::Generation;
+    // Country: 1 (root), CountryV2: 2, HandRolled: 7 (overridden ordinal).
+    struct FanIn;
+    impl Generation for FanIn {
+        type After = (CountryV2, HandRolled);
+    }
+    assert_eq!(<FanIn as Generation>::VALUE, 8, "max(2, 7) + 1");
+
+    // Pairs nest: any fan-in width through one binary rule.
+    struct Nested;
+    impl Generation for Nested {
+        type After = ((Country, HandRolled), CountryV2);
+    }
+    assert_eq!(<Nested as Generation>::VALUE, 8, "max(max(1, 7), 2) + 1");
 }

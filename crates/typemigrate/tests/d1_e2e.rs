@@ -129,7 +129,6 @@ impl Entity for Tags {
 }
 
 #[derive(Table)]
-#[root]
 #[table = "items"]
 struct ItemV1 {
     #[key]
@@ -137,9 +136,11 @@ struct ItemV1 {
     name: String,
     tag_csv: String,
 }
+impl typemigrate::Generation for ItemV1 {
+    type After = typemigrate::Root;
+}
 
 #[derive(Table)]
-#[generation(after = ItemV1)]
 #[table = "items"]
 struct ItemV2 {
     #[key]
@@ -147,18 +148,22 @@ struct ItemV2 {
     label: String,
     tag_csv: String,
 }
+impl typemigrate::Generation for ItemV2 {
+    type After = ItemV1;
+}
 
 #[derive(Table)]
-#[generation(after = ItemV2)]
 #[table = "items"]
 struct ItemV3 {
     #[key]
     id: Id<Items>,
     label: String,
 }
+impl typemigrate::Generation for ItemV3 {
+    type After = ItemV2;
+}
 
 #[derive(Table)]
-#[generation(after = ItemV2)]
 #[table = "tags"]
 struct Tag {
     #[key]
@@ -168,15 +173,20 @@ struct Tag {
     item_id: Id<Items>,
     word: String,
 }
+impl typemigrate::Generation for Tag {
+    type After = ItemV2;
+}
 
 #[derive(Table)]
-#[generation(after = ItemV3)]
 #[table = "items"]
 struct ItemV4 {
     #[key]
     id: Id<Items>,
     label: String,
     tag_count: i64,
+}
+impl typemigrate::Generation for ItemV4 {
+    type After = ItemV3;
 }
 
 impl Migrate for ItemV2 {

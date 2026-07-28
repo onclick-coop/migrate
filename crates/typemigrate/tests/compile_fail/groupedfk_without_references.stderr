@@ -1,13 +1,13 @@
 error[E0277]: the trait bound `parent_id: References<Parent>` is not satisfied
-  --> tests/compile_fail/groupedfk_without_references.rs:34:15
+  --> tests/compile_fail/groupedfk_without_references.rs:43:15
    |
-34 |     type On = Eq<parent::id, child::parent_id>;
+43 |     type On = Eq<parent::id, child::parent_id>;
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `References<Parent>` is not implemented for `parent_id`
-  --> tests/compile_fail/groupedfk_without_references.rs:15:10
+  --> tests/compile_fail/groupedfk_without_references.rs:18:10
    |
-15 | #[derive(Table)]
+18 | #[derive(Table)]
    |          ^^^^^
 help: `typemigrate::Eq<L, R>` implements trait `JoinSpec<From>`
   --> src/column.rs
