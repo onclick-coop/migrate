@@ -84,7 +84,7 @@ ceiling:
 | database reality (locks, swaps, ledger) | runtime | the runner |
 
 The "must NOT compile" half of every claim is pinned by a trybuild suite
-(30 compile-fail cases).
+(31 compile-fail cases).
 
 ## Feature tour
 

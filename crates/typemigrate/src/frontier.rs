@@ -20,16 +20,31 @@ use crate::table::Table;
 pub trait Frontier {
     /// The declared tables, as a const — usable in const evaluation.
     const TABLES: &'static [TableRef];
+    /// Each declared table's generation, parallel to [`Frontier::TABLES`].
+    /// Generation 1 identifies a ROOT (by the sentinel arithmetic), which
+    /// is how a zero-migration schema proves its tables are live heads:
+    /// edges prove roots by consumption; the declaration proves them by
+    /// position.
+    const GENERATIONS: &'static [u32];
 
     fn tables() -> Vec<TableRef> {
         Self::TABLES.to_vec()
     }
+
+    /// Schema constructors parallel to [`Frontier::TABLES`] — the second
+    /// channel (besides edges) through which the runner can learn a root's
+    /// shape, so un-migrated roots are creatable at genesis.
+    fn schemas() -> Vec<fn() -> crate::table::Schema>;
 }
 
 macro_rules! impl_frontier {
     ($($t:ident),+) => {
         impl<$($t: Table),+> Frontier for ($($t,)+) {
             const TABLES: &'static [TableRef] = &[$(table_ref::<$t>()),+];
+            const GENERATIONS: &'static [u32] = &[$(<$t as Table>::GENERATION),+];
+            fn schemas() -> Vec<fn() -> crate::table::Schema> {
+                vec![$(<$t as Table>::schema),+]
+            }
         }
     };
 }

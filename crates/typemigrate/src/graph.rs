@@ -68,6 +68,9 @@ pub enum GraphError {
         first: &'static str,
         second: &'static str,
     },
+    /// A declared frontier table at generation 1 (a root) is also a forward
+    /// edge's target — contradictory: roots are never produced.
+    DeclaredRootIsTarget { version: &'static str },
     /// A physical `NAME` is claimed at ambiguous chain positions: more than
     /// one version claiming `NAME` is a "chain head" (not produced by a step
     /// that consumes another claimant of `NAME`), so their relative order —
@@ -116,6 +119,13 @@ impl fmt::Display for GraphError {
                     )
                 }
             }
+            Self::DeclaredRootIsTarget { version } => {
+                write!(
+                    f,
+                    "declared frontier claims `{version}` is a root (generation 1), but a \
+                     forward migration produces it"
+                )
+            }
             Self::AmbiguousNameClaim { table } => {
                 write!(f, "table `{table}` is claimed at ambiguous chain positions")
             }
@@ -149,6 +159,9 @@ pub struct MigrationGraph {
     edges: Vec<MigrationEdge>,
     steps: Vec<Step>,
     roots: Vec<TableRef>,
+    /// Schemas for roots seeded from a declared frontier (zero-migration
+    /// roots have no edge to carry their shape).
+    seeded_root_schemas: Vec<(TableRef, fn() -> crate::table::Schema)>,
 }
 
 impl MigrationGraph {
@@ -176,7 +189,50 @@ impl MigrationGraph {
             edges,
             steps,
             roots,
+            seeded_root_schemas: Vec::new(),
         })
+    }
+
+    /// [`MigrationGraph::new`], plus roots seeded from a declared frontier:
+    /// a declared table at generation 1 that no edge knows about is an
+    /// UN-MIGRATED root — live and creatable at genesis purely by
+    /// declaration (the zero-migration schema case). Used by
+    /// `Migrator::new` with `Database::Tables`.
+    pub fn with_frontier<F: crate::frontier::Frontier>(
+        edges: Vec<MigrationEdge>,
+    ) -> Result<Self, GraphError> {
+        let mut graph = Self::new(edges)?;
+        let schemas = F::schemas();
+        for (i, table_ref) in F::TABLES.iter().enumerate() {
+            if F::GENERATIONS[i] != 1 {
+                continue;
+            }
+            // Runtime mirror of the const rule (VALID's messages are
+            // literal-only): a declared root cannot also be produced.
+            if graph
+                .edges
+                .iter()
+                .any(|e| e.color == EdgeColor::Forward && e.to.version == table_ref.version)
+            {
+                return Err(GraphError::DeclaredRootIsTarget {
+                    version: table_ref.version,
+                });
+            }
+            if !graph.roots.contains(table_ref) {
+                graph.roots.push(*table_ref);
+                graph.seeded_root_schemas.push((*table_ref, schemas[i]));
+            }
+        }
+        Ok(graph)
+    }
+
+    /// The schema of a frontier-seeded root (edge-derived roots carry
+    /// theirs on their outgoing edges instead).
+    pub fn seeded_root_schema(&self, root: &TableRef) -> Option<fn() -> crate::table::Schema> {
+        self.seeded_root_schemas
+            .iter()
+            .find(|(r, _)| r == root)
+            .map(|(_, schema)| *schema)
     }
 
     /// Build the graph from every `#[migration]`-annotated impl linked into

@@ -611,6 +611,9 @@ where
             if frontier.contains_key(root.table) {
                 continue;
             }
+            // Migrated roots carry their schema on an outgoing edge;
+            // frontier-seeded (zero-migration) roots carry it on the
+            // declaration.
             let schema = graph
                 .edges()
                 .iter()
@@ -620,7 +623,8 @@ where
                         .position(|f| f.version == root.version)
                         .map(|i| (e.from_schemas[i])())
                 })
-                .expect("a root always has an outgoing edge");
+                .or_else(|| graph.seeded_root_schema(root).map(|schema| schema()))
+                .expect("a root has an outgoing edge or a declared schema");
             let mut cx = B::begin(self.conn)?;
             B::execute(&mut cx, &B::create_table_sql(&schema, None, &[]), &[])?;
             create_indexes::<B>(&mut cx, &schema)?;

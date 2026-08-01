@@ -186,3 +186,113 @@ fn migrator_down_works_through_the_database() {
         .unwrap();
     assert_eq!(name, "ada");
 }
+
+// ---- the zero-migration (roots-only) schema: first-class from day one ----
+
+#[derive(Table)]
+#[table = "widgets"]
+struct Widget {
+    #[key]
+    id: i64,
+    label: String,
+}
+impl typemigrate::Generation for Widget {
+    type After = typemigrate::Root;
+}
+
+#[derive(Table)]
+#[table = "gadgets"]
+struct Gadget {
+    #[key]
+    id: i64,
+    kind: String,
+}
+impl typemigrate::Generation for Gadget {
+    type After = typemigrate::Root;
+}
+
+/// A brand-new schema: two roots, zero migrations. Live heads by POSITION
+/// (generation 1), not by edge — Database::VALID accepts it, and genesis
+/// creates the tables from the declared schemas.
+struct FreshDb;
+impl Database for FreshDb {
+    type Backend = Sqlite;
+    type Tables = (Widget, Gadget);
+    type Migrations = ();
+}
+
+#[derive(Table)]
+#[table = "widgets"]
+struct WidgetV2 {
+    #[key]
+    id: i64,
+    label: String,
+    stars: i64,
+}
+impl typemigrate::Generation for WidgetV2 {
+    type After = Widget;
+}
+
+impl Migrate for WidgetV2 {
+    type From = Widget;
+    type On = ();
+    fn migrate(w: Widget) -> impl IntoRows<Self> {
+        WidgetV2 {
+            id: w.id,
+            label: w.label,
+            stars: 0,
+        }
+    }
+}
+
+/// The same schema after its first real migration lands: the widget root
+/// silently transitions from declaration-proven to consumption-proven.
+struct GrownDb;
+impl Database for GrownDb {
+    type Backend = Sqlite;
+    type Tables = (WidgetV2, Gadget);
+    type Migrations = (Up<WidgetV2>,);
+}
+
+#[test]
+fn zero_migration_schema_is_first_class() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+
+    let mut db = Migrator::<FreshDb>::new(&mut conn).unwrap();
+    assert_eq!(db.up().unwrap(), 0, "no steps — genesis only");
+    db.check_frontier().unwrap();
+    assert_eq!(db.up().unwrap(), 0, "idempotent");
+
+    // Genesis created both roots from the declared schemas.
+    for table in ["widgets", "gadgets"] {
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "{table} exists");
+    }
+    let frontier = Migrator::<FreshDb>::new(&mut conn)
+        .unwrap()
+        .frontier()
+        .unwrap();
+    assert_eq!(frontier.get("widgets").map(String::as_str), Some("Widget"));
+    assert_eq!(frontier.get("gadgets").map(String::as_str), Some("Gadget"));
+
+    // Life happens between genesis and the first migration.
+    conn.execute("INSERT INTO widgets (id, label) VALUES (1, 'flux')", [])
+        .unwrap();
+
+    // The first migration arrives later: same database, grown declaration.
+    let mut db = Migrator::<GrownDb>::new(&mut conn).unwrap();
+    assert_eq!(db.up().unwrap(), 1);
+    db.check_frontier().unwrap();
+    let (label, stars): (String, i64) = conn
+        .query_row("SELECT label, stars FROM widgets WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((label.as_str(), stars), ("flux", 0));
+}

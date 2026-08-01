@@ -221,7 +221,7 @@ pub trait Database: Sized + 'static {
     const VALID: () = {
         let (edges, _) = Self::Migrations::EDGES.split_at(Self::Migrations::COUNT);
         validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
-        check_heads(edges, Self::Tables::TABLES);
+        check_heads(edges, Self::Tables::TABLES, Self::Tables::GENERATIONS);
     };
 }
 
@@ -245,7 +245,12 @@ where
         const { D::VALID };
         let mut edges = Vec::new();
         D::Migrations::edges(&mut edges);
-        let graph = MigrationGraph::new(edges).map_err(|e| MigrateError::new(e.to_string()))?;
+        // Seeding roots from the declaration is what makes a ZERO-migration
+        // schema (`type Migrations = ()`) first-class: its roots are live
+        // heads by position (generation 1), and genesis can create them
+        // from the declared schemas.
+        let graph = MigrationGraph::with_frontier::<D::Tables>(edges)
+            .map_err(|e| MigrateError::new(e.to_string()))?;
         graph
             .check_frontier::<D::Tables>()
             .map_err(|e| MigrateError::new(e.to_string()))?;

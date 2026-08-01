@@ -471,7 +471,7 @@ pub const fn validate<const CAP: usize>(edges: &[ConstEdge]) {
 /// Heads check over const edges (the `frontier:` section of
 /// [`Database::VALID`](crate::Database::VALID)): a version is a head iff
 /// no forward edge consumes it; the declaration must be exactly the heads.
-pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef]) {
+pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef], declared_generations: &[u32]) {
     const fn consumed(edges: &[ConstEdge], version: &str) -> bool {
         let mut i = 0;
         while i < edges.len() {
@@ -512,9 +512,17 @@ pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef]) {
     let mut d = 0;
     while d < declared.len() {
         let pin = &declared[d];
+        // A pin is a head by one of two proofs: edges (a target no forward
+        // step consumes — the migrated case), or position (generation 1 = a
+        // root by the sentinel arithmetic — the zero-migration case; edges
+        // prove roots by consumption, the declaration proves them by
+        // position). A PRODUCED version still cannot be declared without
+        // its history listed.
         assert!(
-            among_targets(edges, pin.version) || consumed(edges, pin.version),
-            "declared frontier names a version that no listed migration mentions"
+            among_targets(edges, pin.version)
+                || consumed(edges, pin.version)
+                || declared_generations[d] == 1,
+            "declared frontier names a produced version that no listed migration mentions"
         );
         assert!(
             !consumed(edges, pin.version),

@@ -1,0 +1,27 @@
+error[E0080]: evaluation panicked: declared frontier names a produced version that no listed migration mentions
+ --> src/database.rs
+  |
+  |         check_heads(edges, Self::Tables::TABLES, Self::Tables::GENERATIONS);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |
+note: inside `check_heads`
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/const_validate.rs
+  |
+  | /         assert!(
+  | |             among_targets(edges, pin.version)
+  | |                 || consumed(edges, pin.version)
+  | |                 || declared_generations[d] == 1,
+  | |             "declared frontier names a produced version that no listed migration mentions"
+  | |         );
+  | |_________- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/compile_fail/database_produced_without_edges.rs:35:15
+   |
+35 | const _: () = <BadDb as Database>::VALID;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^
