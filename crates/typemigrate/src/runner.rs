@@ -1116,7 +1116,7 @@ fn assemble_down_entries(
                     step_label(&step.sources)
                 ))
             })?;
-            if !step.reversible {
+            if !step.reversible() {
                 return Err(MigrateError::new(format!(
                     "step [{}] cannot be walked down: it has no (full) reverse coverage",
                     step_label(&step.sources)

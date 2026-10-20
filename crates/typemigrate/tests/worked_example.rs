@@ -1160,7 +1160,7 @@ fn graph_derives_steps_for_the_worked_example() {
     assert_eq!(steps[0].sources, vec![table_ref::<UserV1>()]);
     assert!(steps[0].creates.is_empty());
     assert!(steps[0].drops.is_empty());
-    assert!(!steps[0].reversible);
+    assert!(!steps[0].reversible());
 
     // Step 2: the split. Creates "addresses", drops nothing, fully covered
     // by the Grouped down.
@@ -1168,6 +1168,6 @@ fn graph_derives_steps_for_the_worked_example() {
     assert_eq!(steps[1].edges.len(), 2);
     assert_eq!(steps[1].creates, vec!["addresses"]);
     assert!(steps[1].drops.is_empty());
-    assert!(steps[1].reversible);
+    assert!(steps[1].reversible());
     assert_eq!(steps[1].reverse_edges.len(), 1);
 }

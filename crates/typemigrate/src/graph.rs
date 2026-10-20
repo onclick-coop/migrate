@@ -43,11 +43,27 @@ pub struct Step {
     /// Physical tables this step drops in the swap txn (source table with no
     /// edge of this step targeting the same `NAME`).
     pub drops: Vec<&'static str>,
-    /// Whether reverse edges fully reconstruct EVERY source table of this
-    /// step (per-step, not per-edge; partial coverage is a validation error,
-    /// so this is simply "has reverse edges"). The runner refuses to walk
-    /// down past a step where this is false.
-    pub reversible: bool,
+}
+
+impl Step {
+    /// Whether this step can be walked down — derived, never stored: the
+    /// step has down edges, whose validity is the negation identity (the
+    /// down step's incidence column is this step's negated), so presence IS
+    /// full coverage. The runner refuses to walk down past a step where
+    /// this is false.
+    ///
+    /// Equivalently: in the SCC condensation of the combined (up + down)
+    /// STEP graph, this step shares its component with its inverse; every
+    /// component boundary is a one-way door. Do NOT re-derive this from
+    /// version-level SCCs ("sources and targets in one component"): arc
+    /// reachability loses conjunctive enablement — a down step needs ALL
+    /// its sources live, and a mirrored diamond around an unmirrored step
+    /// (P: p→{A,X} and T: {B,X}→tt mirrored, S: A→B not) puts `A` and `B`
+    /// in one arc-SCC while S remains unwalkable. Same lossiness as the
+    /// adjacency-matrix view of hyperedges — see GRAPH-MODEL.md.
+    pub fn reversible(&self) -> bool {
+        !self.reverse_edges.is_empty()
+    }
 }
 
 /// Graph validation failure — reported before the database is ever touched.
@@ -71,6 +87,19 @@ pub enum GraphError {
     /// A declared frontier table at generation 1 (a root) is also a forward
     /// edge's target — contradictory: roots are never produced.
     DeclaredRootIsTarget { version: &'static str },
+    /// One version id is used with two identities (physical table or
+    /// generation). The graph's identity is the VERSION_ID *string*, so a
+    /// conflated id would silently mis-model everything downstream — a
+    /// genuine root loses its root-ness to the other id's producer (its
+    /// table is never created), and since direction derives from
+    /// generation, even an edge's color can flip. Typically two same-named
+    /// structs in different modules; fix with `#[version(id = "...")]`.
+    /// Runtime mirror of the const intern's identity assert.
+    VersionIdConflict {
+        version: &'static str,
+        first: TableRef,
+        second: TableRef,
+    },
     /// A physical `NAME` is claimed at ambiguous chain positions: more than
     /// one version claiming `NAME` is a "chain head" (not produced by a step
     /// that consumes another claimant of `NAME`), so their relative order —
@@ -95,13 +124,25 @@ pub enum GraphError {
     StepCycle { at: &'static str },
     /// A reverse edge has no forward step to mirror: its target must be a
     /// source of some forward step, and all its sources must be targets of
-    /// that same step.
+    /// that same step. (One face of the negation identity below: a down
+    /// step's incidence column must be the NEGATION of its forward step's —
+    /// it consumes exactly what the step produced and reconstructs exactly
+    /// what it consumed.)
     ReverseWithoutForward {
         from: &'static str,
         to: &'static str,
     },
-    /// Reverse edges cover only part of a forward step's source tables.
+    /// A forward step's downs reconstruct only part of its source tables
+    /// (the reconstruction face of the negation identity: the downs'
+    /// combined targets must be exactly the step's sources).
     PartialReverseCoverage { step: String, missing: &'static str },
+    /// A forward step's downs read only part of its target tables (the
+    /// consumption face of the negation identity: the downs' combined
+    /// sources must be exactly the step's targets). An unread target would
+    /// be dropped in the down swap without any body ever seeing its rows —
+    /// structural loss, which is never silent (loss is a body's explicit
+    /// decision).
+    PartialReverseConsumption { step: String, missing: &'static str },
     /// The declared frontier does not match the graph's derived heads.
     FrontierMismatch { detail: String },
 }
@@ -137,6 +178,19 @@ impl fmt::Display for GraphError {
                      forward migration produces it"
                 )
             }
+            Self::VersionIdConflict {
+                version,
+                first,
+                second,
+            } => {
+                write!(
+                    f,
+                    "version id `{version}` is used with two identities: table `{}` \
+                     (generation {}) vs table `{}` (generation {}) — two types sharing a \
+                     VERSION_ID? disambiguate one with #[version(id = \"...\")]",
+                    first.table, first.generation, second.table, second.generation
+                )
+            }
             Self::AmbiguousNameClaim { table } => {
                 write!(f, "table `{table}` is claimed at ambiguous chain positions")
             }
@@ -162,6 +216,9 @@ impl fmt::Display for GraphError {
                     f,
                     "step [{step}]: down impls do not reconstruct `{missing}`"
                 )
+            }
+            Self::PartialReverseConsumption { step, missing } => {
+                write!(f, "step [{step}]: down impls do not read `{missing}`")
             }
             Self::FrontierMismatch { detail } => {
                 write!(
@@ -351,7 +408,7 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
             Some(EdgeColor::Reverse) => reverse.push(i),
             None => {
                 return Err(GraphError::UngradedEdge {
-                    from: edge.from.first().map(|f| f.version).unwrap_or(""),
+                    from: edge.from.first().map(|f| f.version).unwrap_or("<no sources>"),
                     to: edge.to.version,
                 });
             }
@@ -371,6 +428,32 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
                 version,
                 first,
                 second: edges[i].type_name,
+            });
+        }
+    }
+
+    // --- Validation: the graph's identity is the VERSION_ID string, so one
+    // id with two (table, generation) identities would be silently
+    // conflated into one node — mis-derived roots, steps, and orderings —
+    // rather than fail. Reject before anything cross-edge is derived.
+    // (Per-edge classification above is immune — an edge's own refs are
+    // internally consistent — and the producer check runs first because its
+    // diagnostic is richer for the double-produced case: it names both
+    // culprit TYPES, which a ref cannot. The const validator asserts the
+    // same identity rule while interning; this is the runtime mirror, and
+    // the only check registry-path projects get.)
+    let mut identities: HashMap<&'static str, TableRef> = HashMap::new();
+    for r in edges
+        .iter()
+        .flat_map(|e| e.from.iter().chain(std::iter::once(&e.to)))
+    {
+        if let Some(first) = identities.insert(r.version, *r)
+            && first != *r
+        {
+            return Err(GraphError::VersionIdConflict {
+                version: r.version,
+                first,
+                second: *r,
             });
         }
     }
@@ -515,19 +598,28 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
         }
     }
 
-    // --- Reverse edges: each must mirror a forward step (its target is a
-    // source of that step, all its sources are targets of that step), and
-    // per step the mirrors must reconstruct EVERY source or none.
-    let mut coverage: Vec<Vec<&'static str>> = vec![Vec::new(); n];
+    // --- Down steps: a step's reverse edges, grouped BY the forward step
+    // they walk down (a down edge attaches to the step consuming its
+    // target; the down swap restores/drops all of a step's tables in one
+    // transaction, so a down step's identity is inherited from its forward
+    // step — never re-derived from the down edges' own source overlaps,
+    // which may be a strict refinement). Validity is one identity: the down
+    // step's incidence column is the forward step's NEGATED — its sources
+    // are exactly the step's targets, its targets exactly the step's
+    // sources. Each face of the column difference is its own diagnostic.
+    let mut down_targets: Vec<Vec<&'static str>> = vec![Vec::new(); n]; // post(S⁻¹)
+    let mut down_sources: Vec<Vec<&'static str>> = vec![Vec::new(); n]; // pre(S⁻¹)
     let mut reverse_of: Vec<Vec<usize>> = vec![Vec::new(); n];
     for &ri in &reverse {
         let r = &edges[ri];
+        // post(S⁻¹) ⊆ pre(S): the down's target must be something S consumed.
         let Some(&si) = consumed_by.get(r.to.version) else {
             return Err(GraphError::ReverseWithoutForward {
                 from: r.from[0].version,
                 to: r.to.version,
             });
         };
+        // pre(S⁻¹) ⊆ post(S): the down may only read what S produced.
         for f in &r.from {
             if !skeletons[si].targets.iter().any(|t| t.version == f.version) {
                 return Err(GraphError::ReverseWithoutForward {
@@ -535,26 +627,41 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
                     to: r.to.version,
                 });
             }
+            if !down_sources[si].contains(&f.version) {
+                down_sources[si].push(f.version);
+            }
         }
-        if coverage[si].contains(&r.to.version) {
+        if down_targets[si].contains(&r.to.version) {
             return Err(GraphError::DuplicateTargetInStep {
                 step: step_label(&skeletons[si].sources),
                 table: r.to.table,
             });
         }
-        coverage[si].push(r.to.version);
+        down_targets[si].push(r.to.version);
         reverse_of[si].push(ri);
     }
     for (si, s) in skeletons.iter().enumerate() {
-        if coverage[si].is_empty() {
+        if reverse_of[si].is_empty() {
             continue; // no downs at all: irreversible, not an error
         }
+        // post(S⁻¹) ⊇ pre(S): every consumed source is reconstructed.
         if let Some(missing) = s
             .sources
             .iter()
-            .find(|src| !coverage[si].contains(&src.version))
+            .find(|src| !down_targets[si].contains(&src.version))
         {
             return Err(GraphError::PartialReverseCoverage {
+                step: step_label(&s.sources),
+                missing: missing.version,
+            });
+        }
+        // pre(S⁻¹) ⊇ post(S): every produced target is read back.
+        if let Some(missing) = s
+            .targets
+            .iter()
+            .find(|t| !down_sources[si].contains(&t.version))
+        {
+            return Err(GraphError::PartialReverseConsumption {
                 step: step_label(&s.sources),
                 missing: missing.version,
             });
@@ -595,7 +702,6 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
                     .filter(|src| !s.targets.iter().any(|t| t.table == src.table))
                     .map(|src| src.table)
                     .collect(),
-                reversible: !coverage[si].is_empty(),
                 sources: s.sources.clone(),
                 targets: s.targets.clone(),
             }

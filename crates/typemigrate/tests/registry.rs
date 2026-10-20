@@ -97,7 +97,7 @@ fn impls_self_register_with_type_derived_color() {
 
     // Full derivation runs on the collected edges.
     assert_eq!(graph.steps().len(), 1);
-    assert!(graph.steps()[0].reversible);
+    assert!(graph.steps()[0].reversible());
     assert_eq!(
         graph.roots().to_vec(),
         vec![typemigrate::table_ref::<WidgetV1>()]

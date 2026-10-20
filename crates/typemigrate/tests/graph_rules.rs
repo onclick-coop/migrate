@@ -181,8 +181,8 @@ fn step_is_reversible_only_with_full_reverse_coverage_of_its_sources() {
     ])
     .unwrap();
     let steps = graph.steps();
-    assert!(!steps[0].reversible, "UserV1 step has no down");
-    assert!(steps[1].reversible, "split step is fully covered");
+    assert!(!steps[0].reversible(), "UserV1 step has no down");
+    assert!(steps[1].reversible(), "split step is fully covered");
     assert_eq!(steps[1].reverse_edges.len(), 1);
 }
 
@@ -238,6 +238,31 @@ fn identical_edges_dedup_instead_of_erroring() {
     ])
     .unwrap();
     assert_eq!(graph.edges().len(), 1);
+}
+
+#[test]
+fn rejects_one_version_id_used_with_two_identities() {
+    // Two types in different modules can share a VERSION_ID string, and the
+    // graph's identity IS that string. Accepting this would conflate the
+    // two `UserV2`s into one node: orders/UserV2 is a genuine genesis root,
+    // but the users/UserV2 producer would strip its root-ness, its table
+    // would never be created, and the second step would run against a
+    // table that doesn't exist.
+    let err = MigrationGraph::new(vec![
+        fwd(&[t("users", "UserV1", 1)], t("users", "UserV2", 2)),
+        fwd(&[t("orders", "UserV2", 5)], t("orders", "OrderV2", 6)),
+    ])
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            GraphError::VersionIdConflict {
+                version: "UserV2",
+                ..
+            }
+        ),
+        "{err}"
+    );
 }
 
 #[test]
@@ -398,6 +423,28 @@ fn rejects_partial_reverse_coverage() {
 }
 
 #[test]
+fn rejects_downs_that_do_not_read_every_step_target() {
+    // The consumption face of the negation identity: the split produced
+    // both users@U2 and addresses@A1, but the down rebuilds U1 from U2
+    // alone — addresses would be dropped in the down swap without any body
+    // seeing its rows. Structural loss is never silent: the down must READ
+    // A1 (and may then discard it, explicitly, in its body).
+    let err = MigrationGraph::new(vec![
+        fwd(&[t("users", "U1", 1)], t("users", "U2", 2)),
+        fwd(&[t("users", "U1", 1)], t("addresses", "A1", 2)),
+        rev(&[t("users", "U2", 2)], t("users", "U1", 1)),
+    ])
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            GraphError::PartialReverseConsumption { missing: "A1", .. }
+        ),
+        "{err}"
+    );
+}
+
+#[test]
 fn grouping_is_transitive_across_grouped_edges() {
     // No edge shares a source with both others directly; the two Grouped
     // edges chain A~B and B~C, so all three snapshots are one step.
@@ -433,15 +480,41 @@ fn full_table_lifecycle_split_then_fold_back() {
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].creates, vec!["addresses"]);
     assert!(steps[0].drops.is_empty());
-    assert!(!steps[0].reversible);
+    assert!(!steps[0].reversible());
     assert!(steps[1].creates.is_empty());
     assert_eq!(steps[1].drops, vec!["addresses"]);
     assert!(
-        steps[1].reversible,
+        steps[1].reversible(),
         "both sources rebuilt by separate downs"
     );
     assert_eq!(steps[1].reverse_edges.len(), 2);
     assert_eq!(graph.roots().to_vec(), vec![t("users", "U1", 1)]);
+}
+
+#[test]
+fn an_unmirrored_step_stays_irreversible_inside_a_mirrored_diamond() {
+    // Negative-result pin (GRAPH-MODEL.md): step reversibility is NOT
+    // "sources and targets share an SCC of the combined version digraph".
+    // P (p1 -> {A, X}) and T ({B, X} -> TT) are both mirrored, so the arc
+    // digraph connects A and B through X in both directions — yet S: A -> B
+    // has no down and cannot be walked back (firing P's down needs BOTH A
+    // and X live, and A is gone). Arc reachability loses conjunctive
+    // enablement; the flag derives from the step's own validated downs.
+    let graph = MigrationGraph::new(vec![
+        fwd(&[t("p", "p1", 1)], t("a", "A", 2)),
+        fwd(&[t("p", "p1", 1)], t("x", "X", 2)),
+        rev(&[t("a", "A", 2), t("x", "X", 2)], t("p", "p1", 1)),
+        fwd(&[t("a", "A", 2)], t("b", "B", 3)),
+        fwd(&[t("b", "B", 3), t("x", "X", 2)], t("tt", "TT", 4)),
+        rev(&[t("tt", "TT", 4)], t("b", "B", 3)),
+        rev(&[t("tt", "TT", 4)], t("x", "X", 2)),
+    ])
+    .unwrap();
+    let steps = graph.steps();
+    assert_eq!(steps.len(), 3);
+    assert!(steps[0].reversible(), "P is mirrored");
+    assert!(!steps[1].reversible(), "S has no down — a one-way door");
+    assert!(steps[2].reversible(), "T is mirrored");
 }
 
 // ---------------------------------------------------------------------------

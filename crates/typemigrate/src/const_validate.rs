@@ -145,10 +145,14 @@ const fn intern(edges: &[ConstEdge]) -> Interned {
         e_rev: [false; MAX_CONST_EDGES],
     };
     let mut vname: [&str; CAP] = [""; CAP];
+    let mut vgen: [u32; CAP] = [0; CAP];
     let mut tname: [&str; CAP] = [""; CAP];
     let mut tcount: usize = 0;
 
     // --- Intern every table ref (both directions, sources and targets).
+    // A version id is a single identity: re-encountering it with a
+    // different generation or physical table means two types share one
+    // VERSION_ID — surfaced here rather than corrupting the rules below.
     let mut e = 0;
     while e < edges.len() {
         ix.e_rev[e] = is_reverse(&edges[e]);
@@ -167,6 +171,7 @@ const fn intern(edges: &[ConstEdge]) -> Interned {
             if v == ix.vcount {
                 assert!(ix.vcount < CAP, "internal: const validation capacity exceeded");
                 vname[v] = r.version;
+                vgen[v] = r.generation;
                 let t = index_of(&tname, tcount, r.table);
                 if t == tcount {
                     tname[t] = r.table;
@@ -174,6 +179,12 @@ const fn intern(edges: &[ConstEdge]) -> Interned {
                 }
                 ix.vtable[v] = t;
                 ix.vcount += 1;
+            } else {
+                assert!(
+                    vgen[v] == r.generation && str_eq(tname[ix.vtable[v]], r.table),
+                    "one version id appears with two generations or two physical tables (two \
+                     types sharing a VERSION_ID? disambiguate with #[version(id = \"...\")])"
+                );
             }
             if !ix.e_rev[e] {
                 ix.fwd_mentioned[v] = true;
@@ -379,9 +390,12 @@ pub const fn validate(edges: &[ConstEdge]) {
         v += 1;
     }
 
-    // --- Reverse edges: each must mirror a forward step, and mirrors must
-    // cover every source of the step (or none of them).
+    // --- Down steps: reverse edges attach to the forward step consuming
+    // their target, and validity is the negation identity — the down step's
+    // incidence column is the forward step's negated (sources = the step's
+    // targets, targets = the step's sources). Four faces, four asserts.
     let mut has_mirror: [bool; MAX_CONST_EDGES] = [false; MAX_CONST_EDGES];
+    let mut rev_read: [bool; CAP] = [false; CAP];
     let mut r = 0;
     while r < edges.len() {
         if ix.e_rev[r] {
@@ -399,13 +413,14 @@ pub const fn validate(edges: &[ConstEdge]) {
                     ix.producer[f] != usize::MAX && ix.e_step[ix.producer[f]] == step,
                     "a reverse migration reads a version not produced by the step it reverses"
                 );
+                rev_read[f] = true;
                 j += 1;
             }
         }
         r += 1;
     }
-    // Coverage: any step with at least one mirror must have every source
-    // version reconstructed by some reverse edge.
+    // Reconstruction face: a mirrored step's every source is some down's
+    // target.
     let mut v = 0;
     while v < ix.vcount {
         if ix.vstep[v] != usize::MAX && has_mirror[ix.vstep[v]] {
@@ -416,6 +431,20 @@ pub const fn validate(edges: &[ConstEdge]) {
             );
         }
         v += 1;
+    }
+    // Consumption face: a mirrored step's every target is some down's
+    // source (an unread target would be dropped in the down swap without
+    // any body seeing its rows — structural loss, never silent).
+    let mut e = 0;
+    while e < edges.len() {
+        if !ix.e_rev[e] && has_mirror[ix.e_step[e]] {
+            assert!(
+                rev_read[ix.e_to[e]],
+                "down migrations read only part of an atomic step's target tables (reversal \
+                 is per-step: every produced version must be read back)"
+            );
+        }
+        e += 1;
     }
 }
 

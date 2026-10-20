@@ -1,0 +1,31 @@
+error[E0080]: evaluation panicked: one version id appears with two generations or two physical tables (two types sharing a VERSION_ID? disambiguate with #[version(id = "...")])
+ --> src/database.rs
+  |
+  |         validate(edges);
+  |         ^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |
+note: inside `validate`
+ --> src/const_validate.rs
+  |
+  |     let ix = intern(edges);
+  |              ^^^^^^^^^^^^^
+note: inside `const_validate::intern`
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/const_validate.rs
+  |
+  | /                 assert!(
+  | |                     vgen[v] == r.generation && str_eq(tname[ix.vtable[v]], r.table),
+  | |                     "one version id appears with two generations or two physical tables (two \
+  | |                      types sharing a VERSION_ID? disambiguate with #[version(id = \"...\")])"
+  | |                 );
+  | |_________________- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/compile_fail/const_version_id_conflict.rs:86:15
+   |
+86 | const _: () = <BadDb as typemigrate::Database>::VALID;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

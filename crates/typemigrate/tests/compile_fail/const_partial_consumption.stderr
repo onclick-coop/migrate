@@ -1,0 +1,26 @@
+error[E0080]: evaluation panicked: down migrations read only part of an atomic step's target tables (reversal is per-step: every produced version must be read back)
+ --> src/database.rs
+  |
+  |         validate(edges);
+  |         ^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |
+note: inside `validate`
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/const_validate.rs
+  |
+  | /             assert!(
+  | |                 rev_read[ix.e_to[e]],
+  | |                 "down migrations read only part of an atomic step's target tables (reversal \
+  | |                  is per-step: every produced version must be read back)"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/compile_fail/const_partial_consumption.rs:79:15
+   |
+79 | const _: () = <BadDb as typemigrate::Database>::VALID;
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
