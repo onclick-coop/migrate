@@ -8,27 +8,51 @@
 //! authority everywhere — const panic messages are literal-only and cannot
 //! name the culprit).
 //!
-//! Implementation notes: the macro passes a capacity as a const-generic
-//! argument (`3 * EDGES.len() + 1` — each edge contributes at most three
-//! table refs), which makes fixed-size scratch arrays legal without
-//! `generic_const_exprs`; all loops are `while` (iterators aren't const);
-//! string comparison is byte-wise (`PartialEq` isn't const). One deliberate
-//! difference from the runtime: listing the same migration twice is an
-//! error here (the runtime dedups identical registrations by type identity,
-//! which CTFE cannot observe).
+//! Implementation notes: scratch arrays are sized by the fixed module
+//! consts [`CAP`]/`SWORDS`/`TWORDS` (fixed-size arrays are legal without
+//! `generic_const_exprs`), but every loop is bounded by an ACTUAL count
+//! (`edges.len()`, `vcount`, `scount`) — never by a capacity, which would
+//! turn trivial passes into ~CAP² const-eval work. Identity is interned
+//! once up front (versions and table names to indices, producers and steps
+//! resolved into arrays), so every rule below the intern is integer/bitset
+//! work: no repeated string scans, no repeated union-find. All loops are
+//! `while` (iterators aren't const); string comparison is byte-wise
+//! (`PartialEq` isn't const). One deliberate difference from the runtime:
+//! listing the same migration twice is an error here (the runtime dedups
+//! identical registrations by type identity, which CTFE cannot observe).
 
-use crate::source::TableRef;
+use crate::database::MAX_CONST_EDGES;
+use crate::source::{TableRef, max_generation, min_generation};
+
+/// Scratch capacity for version/table interning: every edge contributes at
+/// most three table refs (binary `Grouped` sources plus one target), so the
+/// distinct refs across [`MAX_CONST_EDGES`] edges fit here.
+const CAP: usize = 3 * MAX_CONST_EDGES + 1;
+/// Words per bitset row indexed by STEP (steps ≤ forward edges).
+const SWORDS: usize = MAX_CONST_EDGES.div_ceil(64);
+/// Words per bitset row indexed by interned TABLE NAME.
+const TWORDS: usize = CAP.div_ceil(64);
 
 /// One migration edge as const data, built by the
 /// [`MigrationList`](crate::MigrationList) impls from associated consts.
+/// Direction is derived from the endpoints' generations ([`is_forward`]/
+/// [`is_reverse`]), exactly as the runtime graph derives it.
 #[derive(Clone, Copy)]
 pub struct ConstEdge {
     pub from: &'static [TableRef],
     pub to: TableRef,
-    pub to_generation: u32,
-    pub from_min_generation: u32,
-    pub from_max_generation: u32,
-    pub reverse: bool,
+}
+
+/// Derived direction: the target's generation is strictly above every
+/// source's. The const mirror of `MigrationEdge::color`.
+const fn is_forward(e: &ConstEdge) -> bool {
+    !e.from.is_empty() && e.to.generation > max_generation(e.from)
+}
+
+/// Derived direction: the target's generation is strictly below every
+/// source's.
+const fn is_reverse(e: &ConstEdge) -> bool {
+    !e.from.is_empty() && e.to.generation < min_generation(e.from)
 }
 
 const fn str_eq(a: &str, b: &str) -> bool {
@@ -67,138 +91,204 @@ const fn uf_find(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// The step (union-find root) that consumes `version`, or `usize::MAX` if no
-/// forward edge consumes it.
-const fn consuming_step(
-    edges: &[ConstEdge],
-    vname: &[&str],
-    vcount: usize,
-    parent: &mut [usize],
-    version: &str,
-) -> usize {
-    let mut i = 0;
-    while i < edges.len() {
-        if !edges[i].reverse {
-            let mut j = 0;
-            while j < edges[i].from.len() {
-                if str_eq(edges[i].from[j].version, version) {
-                    let idx = index_of(vname, vcount, edges[i].from[0].version);
-                    return uf_find(parent, idx);
-                }
-                j += 1;
-            }
-        }
-        i += 1;
-    }
-    usize::MAX
+const fn bit_get(row: &[u64], i: usize) -> bool {
+    row[i / 64] & (1 << (i % 64)) != 0
 }
 
-/// Every graph rule, at const time. `CAP` must be at least the number of
-/// distinct table refs the edges mention (the macro passes
-/// `3 * EDGES.len() + 1`).
-pub const fn validate<const CAP: usize>(edges: &[ConstEdge]) {
-    // --- Generation witness, per edge (which also implies version-level
-    // acyclicity per color: a cycle cannot carry a strictly monotone label).
-    let mut i = 0;
-    while i < edges.len() {
-        let e = &edges[i];
-        if e.reverse {
+/// Interned identity for one edge list: version strings and table names to
+/// indices, plus everything identity-shaped the rules consume — resolved
+/// exactly once so the rules are pure integer/bitset passes.
+struct Interned {
+    vcount: usize,
+    /// Interned table-name index per version.
+    vtable: [usize; CAP],
+    /// Forward edge producing each version, or `usize::MAX`. Double-assign
+    /// IS the duplicate-producer error, so uniqueness holds by construction.
+    producer: [usize; CAP],
+    /// Reverse edge targeting each version, or `usize::MAX` (same trick).
+    rev_producer: [usize; CAP],
+    /// Whether a version appears in any FORWARD edge (source or target) —
+    /// the claimant set for the name-ambiguity rule.
+    fwd_mentioned: [bool; CAP],
+    /// Dense step index consuming each version, or `usize::MAX` if no
+    /// forward edge consumes it.
+    vstep: [usize; CAP],
+    /// Number of atomic steps (union-find classes over forward sources).
+    scount: usize,
+    /// Interned `to` version per edge.
+    e_to: [usize; MAX_CONST_EDGES],
+    /// Interned `from` versions per edge (`usize::MAX` = absent; sources
+    /// are at most binary — `Grouped` joins are pairs).
+    e_from: [[usize; 2]; MAX_CONST_EDGES],
+    /// The step each FORWARD edge belongs to (`usize::MAX` for reverse).
+    e_step: [usize; MAX_CONST_EDGES],
+    /// Derived direction per edge.
+    e_rev: [bool; MAX_CONST_EDGES],
+}
+
+const fn intern(edges: &[ConstEdge]) -> Interned {
+    assert!(
+        edges.len() <= MAX_CONST_EDGES,
+        "internal: const validation capacity exceeded"
+    );
+    let mut ix = Interned {
+        vcount: 0,
+        vtable: [usize::MAX; CAP],
+        producer: [usize::MAX; CAP],
+        rev_producer: [usize::MAX; CAP],
+        fwd_mentioned: [false; CAP],
+        vstep: [usize::MAX; CAP],
+        scount: 0,
+        e_to: [usize::MAX; MAX_CONST_EDGES],
+        e_from: [[usize::MAX; 2]; MAX_CONST_EDGES],
+        e_step: [usize::MAX; MAX_CONST_EDGES],
+        e_rev: [false; MAX_CONST_EDGES],
+    };
+    let mut vname: [&str; CAP] = [""; CAP];
+    let mut tname: [&str; CAP] = [""; CAP];
+    let mut tcount: usize = 0;
+
+    // --- Intern every table ref (both directions, sources and targets).
+    let mut e = 0;
+    while e < edges.len() {
+        ix.e_rev[e] = is_reverse(&edges[e]);
+        assert!(
+            edges[e].from.len() <= 2,
+            "a migration source lists more than two tables (grouped sources are binary)"
+        );
+        let mut j = 0;
+        while j <= edges[e].from.len() {
+            let r = if j < edges[e].from.len() {
+                &edges[e].from[j]
+            } else {
+                &edges[e].to
+            };
+            let v = index_of(&vname, ix.vcount, r.version);
+            if v == ix.vcount {
+                assert!(ix.vcount < CAP, "internal: const validation capacity exceeded");
+                vname[v] = r.version;
+                let t = index_of(&tname, tcount, r.table);
+                if t == tcount {
+                    tname[t] = r.table;
+                    tcount += 1;
+                }
+                ix.vtable[v] = t;
+                ix.vcount += 1;
+            }
+            if !ix.e_rev[e] {
+                ix.fwd_mentioned[v] = true;
+            }
+            if j < edges[e].from.len() {
+                ix.e_from[e][j] = v;
+            } else {
+                ix.e_to[e] = v;
+            }
+            j += 1;
+        }
+        e += 1;
+    }
+
+    // --- Producers, by construction: assigning twice IS the error.
+    let mut e = 0;
+    while e < edges.len() {
+        let to = ix.e_to[e];
+        if ix.e_rev[e] {
             assert!(
-                e.to_generation < e.from_min_generation,
-                "generation witness violated: a reverse migration's target GENERATION must be \
-                 less than every source's"
+                ix.rev_producer[to] == usize::MAX,
+                "a version is the target of more than one listed reverse migration"
             );
+            ix.rev_producer[to] = e;
         } else {
             assert!(
-                e.to_generation > e.from_max_generation,
-                "generation witness violated: a forward migration's target GENERATION must be \
-                 greater than every source's"
+                ix.producer[to] == usize::MAX,
+                "a version is produced by more than one listed migration (or one migration is \
+                 listed twice)"
             );
+            ix.producer[to] = e;
         }
-        i += 1;
+        e += 1;
     }
 
-    // --- Producer uniqueness (forward) and duplicate reverse targets.
-    let mut a = 0;
-    while a < edges.len() {
-        let mut b = a + 1;
-        while b < edges.len() {
-            if str_eq(edges[a].to.version, edges[b].to.version) {
-                assert!(
-                    edges[a].reverse || edges[b].reverse,
-                    "a version is produced by more than one listed migration (or one migration \
-                     is listed twice)"
-                );
-                assert!(
-                    !(edges[a].reverse && edges[b].reverse),
-                    "a version is the target of more than one listed reverse migration"
-                );
-            }
-            b += 1;
-        }
-        a += 1;
-    }
-
-    // --- Intern forward source versions; union-find the step grouping
-    // (edges sharing a source snapshot form one atomic step, transitively).
-    let mut vname: [&str; CAP] = [""; CAP];
-    let mut vcount: usize = 0;
-    let mut i = 0;
-    while i < edges.len() {
-        if !edges[i].reverse {
-            let mut j = 0;
-            while j < edges[i].from.len() {
-                let v = edges[i].from[j].version;
-                if index_of(&vname, vcount, v) == vcount {
-                    assert!(vcount < CAP, "internal: const validation capacity exceeded");
-                    vname[vcount] = v;
-                    vcount += 1;
-                }
-                j += 1;
-            }
-        }
-        i += 1;
-    }
+    // --- Step grouping: union-find over shared forward source versions,
+    // then resolved ONCE into dense step indices (`vstep`, `e_step`).
     let mut parent: [usize; CAP] = [0; CAP];
     let mut i = 0;
     while i < CAP {
         parent[i] = i;
         i += 1;
     }
-    let mut i = 0;
-    while i < edges.len() {
-        if !edges[i].reverse {
-            let first = index_of(&vname, vcount, edges[i].from[0].version);
-            let mut j = 1;
-            while j < edges[i].from.len() {
-                let other = index_of(&vname, vcount, edges[i].from[j].version);
-                let (ra, rb) = (uf_find(&mut parent, first), uf_find(&mut parent, other));
+    let mut is_source: [bool; CAP] = [false; CAP];
+    let mut e = 0;
+    while e < edges.len() {
+        if !ix.e_rev[e] {
+            is_source[ix.e_from[e][0]] = true;
+            if ix.e_from[e][1] != usize::MAX {
+                is_source[ix.e_from[e][1]] = true;
+                let (ra, rb) = (
+                    uf_find(&mut parent, ix.e_from[e][0]),
+                    uf_find(&mut parent, ix.e_from[e][1]),
+                );
                 if ra != rb {
                     parent[ra] = rb;
                 }
-                j += 1;
             }
         }
-        i += 1;
+        e += 1;
     }
+    let mut step_of_root: [usize; CAP] = [usize::MAX; CAP];
+    let mut v = 0;
+    while v < ix.vcount {
+        if is_source[v] {
+            let root = uf_find(&mut parent, v);
+            if step_of_root[root] == usize::MAX {
+                step_of_root[root] = ix.scount;
+                ix.scount += 1;
+            }
+            ix.vstep[v] = step_of_root[root];
+        }
+        v += 1;
+    }
+    let mut e = 0;
+    while e < edges.len() {
+        if !ix.e_rev[e] {
+            ix.e_step[e] = ix.vstep[ix.e_from[e][0]];
+        }
+        e += 1;
+    }
+    ix
+}
+
+/// Every graph rule, at const time.
+pub const fn validate(edges: &[ConstEdge]) {
+    // --- Generation grading, per edge: every edge must be strictly forward
+    // or strictly reverse (which also implies version-level acyclicity per
+    // color: a cycle cannot carry a strictly monotone label). After this,
+    // !e_rev == forward for every edge.
+    let mut e = 0;
+    while e < edges.len() {
+        assert!(
+            is_forward(&edges[e]) || is_reverse(&edges[e]),
+            "generation witness violated: a migration's target GENERATION must be strictly \
+             greater than every source's (forward) or strictly less (reverse)"
+        );
+        e += 1;
+    }
+
+    // Producer uniqueness and duplicate reverse targets are enforced by
+    // construction inside the intern (double-assigning `producer[v]` /
+    // `rev_producer[v]` is the panic).
+    let ix = intern(edges);
 
     // --- Two forward edges in one atomic step targeting the same table.
     let mut a = 0;
     while a < edges.len() {
-        if !edges[a].reverse {
-            let ra = {
-                let idx = index_of(&vname, vcount, edges[a].from[0].version);
-                uf_find(&mut parent, idx)
-            };
+        if !ix.e_rev[a] {
             let mut b = a + 1;
             while b < edges.len() {
-                if !edges[b].reverse {
-                    let rb = {
-                        let idx = index_of(&vname, vcount, edges[b].from[0].version);
-                        uf_find(&mut parent, idx)
-                    };
+                if !ix.e_rev[b] {
                     assert!(
-                        ra != rb || !str_eq(edges[a].to.table, edges[b].to.table),
+                        ix.e_step[a] != ix.e_step[b]
+                            || ix.vtable[ix.e_to[a]] != ix.vtable[ix.e_to[b]],
                         "two migrations in one atomic step target the same physical table"
                     );
                 }
@@ -210,272 +300,133 @@ pub const fn validate<const CAP: usize>(edges: &[ConstEdge]) {
 
     // --- Step-level cycles (contraction can cycle even when versions
     // don't: a Grouped migration consuming a version derived from another
-    // version it consumes).
-    let mut indeg: [u32; CAP] = [0; CAP];
-    let mut i = 0;
-    while i < edges.len() {
-        if !edges[i].reverse {
-            let target_idx = index_of(&vname, vcount, edges[i].to.version);
-            if target_idx < vcount {
-                let ts = uf_find(&mut parent, target_idx);
-                indeg[ts] += 1;
+    // version it consumes). The version graph is graded — acyclic for free
+    // — but steps merge generations, so this is the one real cycle check:
+    // build step adjacency bitsets, Warshall-close, assert an empty
+    // diagonal. NOTE: this is irreducible to any version-level test; in
+    // particular "some step's source set is not an antichain" is NOT
+    // equivalent (see the counterexample in GRAPH-MODEL.md, pinned by
+    // const_step_cycle_antichain.rs).
+    let mut reach: [[u64; SWORDS]; MAX_CONST_EDGES] = [[0; SWORDS]; MAX_CONST_EDGES];
+    let mut e = 0;
+    while e < edges.len() {
+        if !ix.e_rev[e] {
+            let consumer = ix.vstep[ix.e_to[e]];
+            if consumer != usize::MAX {
+                reach[ix.e_step[e]][consumer / 64] |= 1 << (consumer % 64);
             }
         }
-        i += 1;
+        e += 1;
     }
-    let mut total_steps = 0;
-    let mut i = 0;
-    while i < vcount {
-        if uf_find(&mut parent, i) == i {
-            total_steps += 1;
-        }
-        i += 1;
-    }
-    let mut done: [bool; CAP] = [false; CAP];
-    let mut processed = 0;
-    while processed < total_steps {
-        // find an unprocessed step with indegree 0
-        let mut next = CAP;
-        let mut i = 0;
-        while i < vcount {
-            if uf_find(&mut parent, i) == i && !done[i] && indeg[i] == 0 {
-                next = i;
-                break;
+    let mut k = 0;
+    while k < ix.scount {
+        let row_k = reach[k];
+        let mut s = 0;
+        while s < ix.scount {
+            if bit_get(&reach[s], k) {
+                let mut w = 0;
+                while w < SWORDS {
+                    reach[s][w] |= row_k[w];
+                    w += 1;
+                }
             }
-            i += 1;
+            s += 1;
         }
+        k += 1;
+    }
+    let mut s = 0;
+    while s < ix.scount {
         assert!(
-            next < CAP,
+            !bit_get(&reach[s], s),
             "cycle among atomic steps: a Grouped migration consumes a version derived from \
              another version it consumes (snapshot contraction)"
         );
-        done[next] = true;
-        processed += 1;
-        // decrement successors: every consumed target of this step's edges
-        let mut i = 0;
-        while i < edges.len() {
-            if !edges[i].reverse {
-                let root = {
-                    let idx = index_of(&vname, vcount, edges[i].from[0].version);
-                    uf_find(&mut parent, idx)
-                };
-                if root == next {
-                    let target_idx = index_of(&vname, vcount, edges[i].to.version);
-                    if target_idx < vcount {
-                        let ts = uf_find(&mut parent, target_idx);
-                        indeg[ts] -= 1;
-                    }
-                }
-            }
-            i += 1;
-        }
+        s += 1;
     }
 
     // --- Ambiguous NAME claims: per physical table, at most one chain head
-    // (a claimant not produced by a step that consumes another claimant).
-    let mut nodes: [TableRef; CAP] = [TableRef {
-        table: "",
-        version: "",
-    }; CAP];
-    let mut ncount: usize = 0;
-    let mut i = 0;
-    while i < edges.len() {
-        if !edges[i].reverse {
+    // (a claimant not produced by a step that consumes another claimant —
+    // with producer uniqueness, "consumes another claimant" is one bitset
+    // probe against the producing step's consumed-table set).
+    let mut step_consumes: [[u64; TWORDS]; MAX_CONST_EDGES] = [[0; TWORDS]; MAX_CONST_EDGES];
+    let mut e = 0;
+    while e < edges.len() {
+        if !ix.e_rev[e] {
             let mut j = 0;
-            // sources then target
-            while j <= edges[i].from.len() {
-                let r = if j < edges[i].from.len() {
-                    edges[i].from[j]
-                } else {
-                    edges[i].to
-                };
-                let mut k = 0;
-                let mut found = false;
-                while k < ncount {
-                    if str_eq(nodes[k].version, r.version) {
-                        found = true;
-                        break;
-                    }
-                    k += 1;
-                }
-                if !found {
-                    assert!(ncount < CAP, "internal: const validation capacity exceeded");
-                    nodes[ncount] = r;
-                    ncount += 1;
-                }
+            while j < 2 && ix.e_from[e][j] != usize::MAX {
+                let t = ix.vtable[ix.e_from[e][j]];
+                step_consumes[ix.e_step[e]][t / 64] |= 1 << (t % 64);
                 j += 1;
             }
         }
-        i += 1;
+        e += 1;
     }
-    let mut n = 0;
-    while n < ncount {
-        let name = nodes[n].table;
-        // only handle each table name once (first node carrying it)
-        let mut seen_before = false;
-        let mut p = 0;
-        while p < n {
-            if str_eq(nodes[p].table, name) {
-                seen_before = true;
-                break;
+    let mut heads: [u32; CAP] = [0; CAP];
+    let mut v = 0;
+    while v < ix.vcount {
+        if ix.fwd_mentioned[v] {
+            let chained = ix.producer[v] != usize::MAX
+                && bit_get(&step_consumes[ix.e_step[ix.producer[v]]], ix.vtable[v]);
+            if !chained {
+                heads[ix.vtable[v]] += 1;
+                assert!(
+                    heads[ix.vtable[v]] <= 1,
+                    "a physical table is claimed at ambiguous chain positions (two independent \
+                     chain heads — e.g. two unrelated chains both claim the same table name)"
+                );
             }
-            p += 1;
         }
-        if !seen_before {
-            let mut heads = 0;
-            let mut v = 0;
-            while v < ncount {
-                if str_eq(nodes[v].table, name) {
-                    // chained = some step produces v while consuming a
-                    // claimant of `name`
-                    let mut chained = false;
-                    let mut e = 0;
-                    while e < edges.len() && !chained {
-                        if !edges[e].reverse && str_eq(edges[e].to.version, nodes[v].version) {
-                            let step = {
-                                let idx = index_of(&vname, vcount, edges[e].from[0].version);
-                                uf_find(&mut parent, idx)
-                            };
-                            let mut e2 = 0;
-                            while e2 < edges.len() && !chained {
-                                if !edges[e2].reverse {
-                                    let root2 = {
-                                        let idx =
-                                            index_of(&vname, vcount, edges[e2].from[0].version);
-                                        uf_find(&mut parent, idx)
-                                    };
-                                    if root2 == step {
-                                        let mut f = 0;
-                                        while f < edges[e2].from.len() {
-                                            if str_eq(edges[e2].from[f].table, name) {
-                                                chained = true;
-                                                break;
-                                            }
-                                            f += 1;
-                                        }
-                                    }
-                                }
-                                e2 += 1;
-                            }
-                        }
-                        e += 1;
-                    }
-                    if !chained {
-                        heads += 1;
-                    }
-                }
-                v += 1;
-            }
-            assert!(
-                heads <= 1,
-                "a physical table is claimed at ambiguous chain positions (two independent \
-                 chain heads — e.g. two unrelated chains both claim the same table name)"
-            );
-        }
-        n += 1;
+        v += 1;
     }
 
     // --- Reverse edges: each must mirror a forward step, and mirrors must
     // cover every source of the step (or none of them).
+    let mut has_mirror: [bool; MAX_CONST_EDGES] = [false; MAX_CONST_EDGES];
     let mut r = 0;
     while r < edges.len() {
-        if edges[r].reverse {
-            let step = consuming_step(edges, &vname, vcount, &mut parent, edges[r].to.version);
+        if ix.e_rev[r] {
+            let step = ix.vstep[ix.e_to[r]];
             assert!(
                 step != usize::MAX,
                 "a reverse migration's target is not consumed by any forward step (nothing to \
                  mirror)"
             );
-            let mut f = 0;
-            while f < edges[r].from.len() {
-                let mut produced_by_step = false;
-                let mut e = 0;
-                while e < edges.len() {
-                    if !edges[e].reverse {
-                        let root = {
-                            let idx = index_of(&vname, vcount, edges[e].from[0].version);
-                            uf_find(&mut parent, idx)
-                        };
-                        if root == step && str_eq(edges[e].to.version, edges[r].from[f].version) {
-                            produced_by_step = true;
-                            break;
-                        }
-                    }
-                    e += 1;
-                }
+            has_mirror[step] = true;
+            let mut j = 0;
+            while j < 2 && ix.e_from[r][j] != usize::MAX {
+                let f = ix.e_from[r][j];
                 assert!(
-                    produced_by_step,
+                    ix.producer[f] != usize::MAX && ix.e_step[ix.producer[f]] == step,
                     "a reverse migration reads a version not produced by the step it reverses"
                 );
-                f += 1;
+                j += 1;
             }
         }
         r += 1;
     }
     // Coverage: any step with at least one mirror must have every source
-    // version mirrored.
-    let mut s = 0;
-    while s < vcount {
-        if uf_find(&mut parent, s) == s {
-            let mut has_mirror = false;
-            let mut r = 0;
-            while r < edges.len() {
-                if edges[r].reverse
-                    && consuming_step(edges, &vname, vcount, &mut parent, edges[r].to.version) == s
-                {
-                    has_mirror = true;
-                    break;
-                }
-                r += 1;
-            }
-            if has_mirror {
-                let mut e = 0;
-                while e < edges.len() {
-                    if !edges[e].reverse {
-                        let root = {
-                            let idx = index_of(&vname, vcount, edges[e].from[0].version);
-                            uf_find(&mut parent, idx)
-                        };
-                        if root == s {
-                            let mut f = 0;
-                            while f < edges[e].from.len() {
-                                let mut covered = false;
-                                let mut r2 = 0;
-                                while r2 < edges.len() {
-                                    if edges[r2].reverse
-                                        && str_eq(edges[r2].to.version, edges[e].from[f].version)
-                                    {
-                                        covered = true;
-                                        break;
-                                    }
-                                    r2 += 1;
-                                }
-                                assert!(
-                                    covered,
-                                    "down migrations cover only part of an atomic step's source \
-                                     tables (reversal is per-step: every source must be \
-                                     reconstructed)"
-                                );
-                                f += 1;
-                            }
-                        }
-                    }
-                    e += 1;
-                }
-            }
+    // version reconstructed by some reverse edge.
+    let mut v = 0;
+    while v < ix.vcount {
+        if ix.vstep[v] != usize::MAX && has_mirror[ix.vstep[v]] {
+            assert!(
+                ix.rev_producer[v] != usize::MAX,
+                "down migrations cover only part of an atomic step's source tables (reversal \
+                 is per-step: every source must be reconstructed)"
+            );
         }
-        s += 1;
+        v += 1;
     }
 }
 
 /// Heads check over const edges (the `frontier:` section of
 /// [`Database::VALID`](crate::Database::VALID)): a version is a head iff
 /// no forward edge consumes it; the declaration must be exactly the heads.
-pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef], declared_generations: &[u32]) {
+pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef]) {
     const fn consumed(edges: &[ConstEdge], version: &str) -> bool {
         let mut i = 0;
         while i < edges.len() {
-            if !edges[i].reverse {
+            if is_forward(&edges[i]) {
                 let mut j = 0;
                 while j < edges[i].from.len() {
                     if str_eq(edges[i].from[j].version, version) {
@@ -501,7 +452,7 @@ pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef], declared_ge
     const fn among_targets(edges: &[ConstEdge], version: &str) -> bool {
         let mut i = 0;
         while i < edges.len() {
-            if !edges[i].reverse && str_eq(edges[i].to.version, version) {
+            if is_forward(&edges[i]) && str_eq(edges[i].to.version, version) {
                 return true;
             }
             i += 1;
@@ -521,7 +472,7 @@ pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef], declared_ge
         assert!(
             among_targets(edges, pin.version)
                 || consumed(edges, pin.version)
-                || declared_generations[d] == 1,
+                || pin.generation == 1,
             "declared frontier names a produced version that no listed migration mentions"
         );
         assert!(
@@ -532,7 +483,7 @@ pub const fn check_heads(edges: &[ConstEdge], declared: &[TableRef], declared_ge
     }
     let mut t = 0;
     while t < edges.len() {
-        if !edges[t].reverse && !consumed(edges, edges[t].to.version) {
+        if is_forward(&edges[t]) && !consumed(edges, edges[t].to.version) {
             assert!(
                 among(declared, edges[t].to.version),
                 "a migration head is missing from the declared frontier"

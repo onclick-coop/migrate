@@ -1,10 +1,15 @@
 error[E0080]: evaluation panicked: a version is produced by more than one listed migration (or one migration is listed twice)
  --> src/database.rs
   |
-  |         validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |         validate(edges);
+  |         ^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
   |
-note: inside `validate::<769>`
+note: inside `validate`
+ --> src/const_validate.rs
+  |
+  |     let ix = intern(edges);
+  |              ^^^^^^^^^^^^^
+note: inside `const_validate::intern`
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
@@ -12,12 +17,12 @@ note: inside `validate::<769>`
   |
  ::: src/const_validate.rs
   |
-  | /                 assert!(
-  | |                     edges[a].reverse || edges[b].reverse,
-  | |                     "a version is produced by more than one listed migration (or one migration \
-  | |                      is listed twice)"
-  | |                 );
-  | |_________________- in this macro invocation
+  | /             assert!(
+  | |                 ix.producer[to] == usize::MAX,
+  | |                 "a version is produced by more than one listed migration (or one migration is \
+  | |                  listed twice)"
+  | |             );
+  | |_____________- in this macro invocation
 
 note: erroneous constant encountered
   --> tests/compile_fail/const_dup_producer.rs:43:15

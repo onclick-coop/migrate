@@ -446,8 +446,6 @@ fn expand_table(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
 
         impl ::typemigrate::Source for #ident {
-            const MIN_GENERATION: u32 = <#ident as ::typemigrate::Table>::GENERATION;
-            const MAX_GENERATION: u32 = <#ident as ::typemigrate::Table>::GENERATION;
             const TABLES: &'static [::typemigrate::TableRef] =
                 &[::typemigrate::table_ref::<#ident>()];
             fn schemas() -> ::std::vec::Vec<fn() -> ::typemigrate::Schema> {

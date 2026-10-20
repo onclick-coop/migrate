@@ -1,8 +1,8 @@
 error[E0080]: evaluation panicked: a migration head is missing from the declared frontier
  --> src/database.rs
   |
-  |         check_heads(edges, Self::Tables::TABLES, Self::Tables::GENERATIONS);
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |         check_heads(edges, Self::Tables::TABLES);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
   |
 note: inside `check_heads`
  --> $RUST/core/src/panic.rs

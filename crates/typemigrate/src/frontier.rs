@@ -18,14 +18,12 @@ use crate::table::Table;
 /// A declared set of live version structs. Implemented for tuples of
 /// [`Table`] types up to arity 16: `(User,)`, `(User, Book)`, ...
 pub trait Frontier {
-    /// The declared tables, as a const — usable in const evaluation.
+    /// The declared tables, as a const — usable in const evaluation. Each
+    /// ref carries its generation; generation 1 identifies a ROOT (by the
+    /// sentinel arithmetic), which is how a zero-migration schema proves
+    /// its tables are live heads: edges prove roots by consumption; the
+    /// declaration proves them by position.
     const TABLES: &'static [TableRef];
-    /// Each declared table's generation, parallel to [`Frontier::TABLES`].
-    /// Generation 1 identifies a ROOT (by the sentinel arithmetic), which
-    /// is how a zero-migration schema proves its tables are live heads:
-    /// edges prove roots by consumption; the declaration proves them by
-    /// position.
-    const GENERATIONS: &'static [u32];
 
     fn tables() -> Vec<TableRef> {
         Self::TABLES.to_vec()
@@ -41,7 +39,6 @@ macro_rules! impl_frontier {
     ($($t:ident),+) => {
         impl<$($t: Table),+> Frontier for ($($t,)+) {
             const TABLES: &'static [TableRef] = &[$(table_ref::<$t>()),+];
-            const GENERATIONS: &'static [u32] = &[$(<$t as Table>::GENERATION),+];
             fn schemas() -> Vec<fn() -> crate::table::Schema> {
                 vec![$(<$t as Table>::schema),+]
             }

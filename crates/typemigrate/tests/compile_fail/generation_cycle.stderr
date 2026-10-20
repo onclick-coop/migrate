@@ -19,26 +19,46 @@ note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/
    |
 31 | #[migration]
    | ^^^^^^^^^^^^
-note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::MAX_GENERATION`...
+note: ...which requires simplifying constant for the type system `typemigrate::source::Source::MAX_GENERATION`...
+  --> src/source.rs
+   |
+   |     const MAX_GENERATION: u32 = max_generation(Self::TABLES);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+note: ...which requires const-evaluating + checking `typemigrate::source::Source::MAX_GENERATION`...
+  --> src/source.rs
+   |
+   |     const MAX_GENERATION: u32 = max_generation(Self::TABLES);
+   |                                                ^^^^^^^^^^^^
+note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES`...
   --> tests/compile_fail/generation_cycle.rs:15:10
    |
 15 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::MAX_GENERATION`...
+note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES`...
   --> tests/compile_fail/generation_cycle.rs:15:10
    |
 15 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::MAX_GENERATION` for CTFE...
+note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES` for CTFE...
   --> tests/compile_fail/generation_cycle.rs:15:10
    |
 15 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::MAX_GENERATION`...
+note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES`...
   --> tests/compile_fail/generation_cycle.rs:15:10
    |
 15 | #[derive(Table)]
    |          ^^^^^
+note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES::promoted[0]`...
+  --> tests/compile_fail/generation_cycle.rs:15:10
+   |
+15 | #[derive(Table)]
+   |          ^^^^^
+note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES::promoted[0]`...
+  --> src/source.rs
+   |
+   |         generation: T::GENERATION,
+   |                     ^^^^^^^^^^^^^
 note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::GENERATION`...
   --> tests/compile_fail/generation_cycle.rs:15:10
    |
@@ -79,26 +99,46 @@ note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/
    |
 22 | #[migration]
    | ^^^^^^^^^^^^
-note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::MAX_GENERATION`...
+note: ...which requires simplifying constant for the type system `typemigrate::source::Source::MAX_GENERATION`...
+  --> src/source.rs
+   |
+   |     const MAX_GENERATION: u32 = max_generation(Self::TABLES);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+note: ...which requires const-evaluating + checking `typemigrate::source::Source::MAX_GENERATION`...
+  --> src/source.rs
+   |
+   |     const MAX_GENERATION: u32 = max_generation(Self::TABLES);
+   |                                                ^^^^^^^^^^^^
+note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES`...
   --> tests/compile_fail/generation_cycle.rs:7:10
    |
  7 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::MAX_GENERATION`...
+note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES`...
   --> tests/compile_fail/generation_cycle.rs:7:10
    |
  7 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::MAX_GENERATION` for CTFE...
+note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES` for CTFE...
   --> tests/compile_fail/generation_cycle.rs:7:10
    |
  7 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::MAX_GENERATION`...
+note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES`...
   --> tests/compile_fail/generation_cycle.rs:7:10
    |
  7 | #[derive(Table)]
    |          ^^^^^
+note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES::promoted[0]`...
+  --> tests/compile_fail/generation_cycle.rs:7:10
+   |
+ 7 | #[derive(Table)]
+   |          ^^^^^
+note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES::promoted[0]`...
+  --> src/source.rs
+   |
+   |         generation: T::GENERATION,
+   |                     ^^^^^^^^^^^^^
 note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::GENERATION`...
   --> tests/compile_fail/generation_cycle.rs:7:10
    |

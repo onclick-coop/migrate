@@ -45,7 +45,6 @@ use crate::migrate::{Migrate, MigrateDown};
 use crate::row::{FromColumn, ToRow};
 use crate::runner::{DownPlan, DownTo, Runner, SyncPlan, SyncReport, Target};
 use crate::source::{Source, TableRef, table_ref};
-use crate::table::Table;
 
 /// Fixed capacity of the const edge mirror — arrays in const evaluation
 /// need a static size (`generic_const_exprs` would lift this). Exceeding it
@@ -57,11 +56,8 @@ const DUMMY_EDGE: ConstEdge = ConstEdge {
     to: TableRef {
         table: "",
         version: "",
+        generation: 0,
     },
-    to_generation: 0,
-    from_min_generation: 0,
-    from_max_generation: 0,
-    reverse: false,
 };
 
 /// A forward migration in a [`Database::Migrations`] list.
@@ -132,10 +128,6 @@ where
     const EDGES: [ConstEdge; MAX_CONST_EDGES] = single_edge(ConstEdge {
         from: <M::From as Source>::TABLES,
         to: table_ref::<M>(),
-        to_generation: <M as Table>::GENERATION,
-        from_min_generation: <M::From as Source>::MIN_GENERATION,
-        from_max_generation: <M::From as Source>::MAX_GENERATION,
-        reverse: false,
     });
     fn edges(out: &mut Vec<MigrationEdge>) {
         out.push(MigrationEdge::forward::<M>());
@@ -156,10 +148,6 @@ where
     const EDGES: [ConstEdge; MAX_CONST_EDGES] = single_edge(ConstEdge {
         from: <M::From as Source>::TABLES,
         to: table_ref::<M>(),
-        to_generation: <M as Table>::GENERATION,
-        from_min_generation: <M::From as Source>::MIN_GENERATION,
-        from_max_generation: <M::From as Source>::MAX_GENERATION,
-        reverse: true,
     });
     fn edges(out: &mut Vec<MigrationEdge>) {
         out.push(MigrationEdge::reverse::<M>());
@@ -220,8 +208,8 @@ pub trait Database: Sized + 'static {
     /// literal-only and cannot name culprits.)
     const VALID: () = {
         let (edges, _) = Self::Migrations::EDGES.split_at(Self::Migrations::COUNT);
-        validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
-        check_heads(edges, Self::Tables::TABLES, Self::Tables::GENERATIONS);
+        validate(edges);
+        check_heads(edges, Self::Tables::TABLES);
     };
 }
 

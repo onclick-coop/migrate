@@ -76,12 +76,23 @@ pub enum GraphError {
     /// that consumes another claimant of `NAME`), so their relative order —
     /// and thus which is live when — is undefined.
     AmbiguousNameClaim { table: &'static str },
-    /// A cycle exists within a single color class (or among the atomic steps
-    /// after grouping, which contracts versions consumed together).
-    CycleInColor {
-        color: &'static str,
-        at: &'static str,
+    /// An edge whose endpoints are not strictly graded: a forward edge's
+    /// target generation must exceed every source's, a reverse edge's must
+    /// be below every source's — anything else (equal or straddling
+    /// generations, or no sources) has no direction. Unconstructible through
+    /// [`MigrationEdge::forward`]/[`reverse`] (their witnesses are strict);
+    /// only hand-built edges can hit this.
+    ///
+    /// [`reverse`]: MigrationEdge::reverse
+    UngradedEdge {
+        from: &'static str,
+        to: &'static str,
     },
+    /// A cycle among the atomic steps: grouping contracts versions consumed
+    /// together, which can cycle even when the version graph cannot (the
+    /// generation grading proves version-level acyclicity per edge, but
+    /// contraction destroys the grading).
+    StepCycle { at: &'static str },
     /// A reverse edge has no forward step to mirror: its target must be a
     /// source of some forward step, and all its sources must be targets of
     /// that same step.
@@ -129,8 +140,19 @@ impl fmt::Display for GraphError {
             Self::AmbiguousNameClaim { table } => {
                 write!(f, "table `{table}` is claimed at ambiguous chain positions")
             }
-            Self::CycleInColor { color, at } => {
-                write!(f, "cycle in {color} edges at version `{at}`")
+            Self::UngradedEdge { from, to } => {
+                write!(
+                    f,
+                    "edge `{from}` -> `{to}` is not strictly graded: its target's generation \
+                     must be strictly above every source's (forward) or strictly below \
+                     (reverse)"
+                )
+            }
+            Self::StepCycle { at } => {
+                write!(
+                    f,
+                    "cycle among atomic steps at version `{at}` (snapshot contraction)"
+                )
             }
             Self::ReverseWithoutForward { from, to } => {
                 write!(f, "reverse edge `{from}` -> `{to}` mirrors no forward step")
@@ -174,12 +196,11 @@ impl MigrationGraph {
     /// same edge and dedup silently; only genuinely *distinct* producers of
     /// one version are an error.
     pub fn new(mut edges: Vec<MigrationEdge>) -> Result<Self, GraphError> {
-        let mut seen: HashSet<(&'static str, EdgeColor, Vec<&'static str>, &'static str)> =
-            HashSet::new();
+        // (No color in the key: direction is a function of (from, to).)
+        let mut seen: HashSet<(&'static str, Vec<&'static str>, &'static str)> = HashSet::new();
         edges.retain(|e| {
             seen.insert((
                 e.type_name,
-                e.color,
                 e.from.iter().map(|f| f.version).collect(),
                 e.to.version,
             ))
@@ -204,7 +225,7 @@ impl MigrationGraph {
         let mut graph = Self::new(edges)?;
         let schemas = F::schemas();
         for (i, table_ref) in F::TABLES.iter().enumerate() {
-            if F::GENERATIONS[i] != 1 {
+            if table_ref.generation != 1 {
                 continue;
             }
             // Runtime mirror of the const rule (VALID's messages are
@@ -212,7 +233,7 @@ impl MigrationGraph {
             if graph
                 .edges
                 .iter()
-                .any(|e| e.color == EdgeColor::Forward && e.to.version == table_ref.version)
+                .any(|e| e.color() == Some(EdgeColor::Forward) && e.to.version == table_ref.version)
             {
                 return Err(GraphError::DeclaredRootIsTarget {
                     version: table_ref.version,
@@ -244,13 +265,7 @@ impl MigrationGraph {
         let mut edges: Vec<MigrationEdge> = inventory::iter::<crate::edge::RegisteredEdge>()
             .map(|registered| (registered.0)())
             .collect();
-        edges.sort_by_key(|e| {
-            (
-                e.to.version,
-                e.from.first().map(|f| f.version),
-                e.color == EdgeColor::Reverse,
-            )
-        });
+        edges.sort_by_key(|e| (e.to.version, e.from.first().map(|f| f.version)));
         Self::new(edges)
     }
 
@@ -325,16 +340,23 @@ fn step_label(sources: &[TableRef]) -> String {
 }
 
 fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphError> {
-    let forward: Vec<usize> = (0..edges.len())
-        .filter(|&i| edges[i].color == EdgeColor::Forward)
-        .collect();
-    let reverse: Vec<usize> = (0..edges.len())
-        .filter(|&i| edges[i].color == EdgeColor::Reverse)
-        .collect();
-
-    // Each color class must be a DAG over versions.
-    check_color_dag(edges, &forward, "forward")?;
-    check_color_dag(edges, &reverse, "reverse")?;
+    // Classify every edge by its derived color. Strict grading also proves
+    // version-level acyclicity per color for free (a cycle cannot carry a
+    // strictly monotone label), so no per-color DAG check exists.
+    let mut forward: Vec<usize> = Vec::new();
+    let mut reverse: Vec<usize> = Vec::new();
+    for (i, edge) in edges.iter().enumerate() {
+        match edge.color() {
+            Some(EdgeColor::Forward) => forward.push(i),
+            Some(EdgeColor::Reverse) => reverse.push(i),
+            None => {
+                return Err(GraphError::UngradedEdge {
+                    from: edge.from.first().map(|f| f.version).unwrap_or(""),
+                    to: edge.to.version,
+                });
+            }
+        }
+    }
 
     // --- Validation: every version has at most one producing edge, across
     // ALL steps (the per-step duplicate-target rule can't see two producers
@@ -447,8 +469,7 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
     while order.len() < n {
         let Some(next) = (0..n).find(|&i| !done[i] && indegree[i] == 0) else {
             let stuck = (0..n).find(|&i| !done[i]).expect("some step must be stuck");
-            return Err(GraphError::CycleInColor {
-                color: "forward (steps)",
+            return Err(GraphError::StepCycle {
                 at: skeletons[stuck].sources[0].version,
             });
         };
@@ -582,55 +603,6 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
         .collect();
 
     Ok((steps, roots))
-}
-
-/// Kahn's algorithm over one color class of edges, at version granularity.
-fn check_color_dag(
-    edges: &[MigrationEdge],
-    class: &[usize],
-    color: &'static str,
-) -> Result<(), GraphError> {
-    let mut ix: HashMap<&'static str, usize> = HashMap::new();
-    let mut versions: Vec<&'static str> = Vec::new();
-    for &i in class {
-        for r in edges[i].from.iter().chain(std::iter::once(&edges[i].to)) {
-            if !ix.contains_key(r.version) {
-                ix.insert(r.version, versions.len());
-                versions.push(r.version);
-            }
-        }
-    }
-    let mut arcs: Vec<(usize, usize)> = Vec::new();
-    for &i in class {
-        let to = ix[edges[i].to.version];
-        for f in &edges[i].from {
-            arcs.push((ix[f.version], to));
-        }
-    }
-    let n = versions.len();
-    let mut successors: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut indegree = vec![0usize; n];
-    for (from, to) in arcs {
-        successors[from].push(to);
-        indegree[to] += 1;
-    }
-    let mut done = vec![false; n];
-    let mut processed = 0;
-    while let Some(next) = (0..n).find(|&i| !done[i] && indegree[i] == 0) {
-        done[next] = true;
-        processed += 1;
-        for &t in &successors[next] {
-            indegree[t] -= 1;
-        }
-    }
-    if processed < n {
-        let at = (0..n)
-            .find(|&i| !done[i])
-            .map(|i| versions[i])
-            .expect("cycle member");
-        return Err(GraphError::CycleInColor { color, at });
-    }
-    Ok(())
 }
 
 fn find(parent: &mut [usize], mut i: usize) -> usize {

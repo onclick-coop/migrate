@@ -1,10 +1,10 @@
 error[E0080]: evaluation panicked: a physical table is claimed at ambiguous chain positions (two independent chain heads — e.g. two unrelated chains both claim the same table name)
  --> src/database.rs
   |
-  |         validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |         validate(edges);
+  |         ^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
   |
-note: inside `validate::<769>`
+note: inside `validate`
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
@@ -12,12 +12,12 @@ note: inside `validate::<769>`
   |
  ::: src/const_validate.rs
   |
-  | /             assert!(
-  | |                 heads <= 1,
-  | |                 "a physical table is claimed at ambiguous chain positions (two independent \
-  | |                  chain heads — e.g. two unrelated chains both claim the same table name)"
-  | |             );
-  | |_____________- in this macro invocation
+  | /                 assert!(
+  | |                     heads[ix.vtable[v]] <= 1,
+  | |                     "a physical table is claimed at ambiguous chain positions (two independent \
+  | |                      chain heads — e.g. two unrelated chains both claim the same table name)"
+  | |                 );
+  | |_________________- in this macro invocation
 
 note: erroneous constant encountered
   --> tests/compile_fail/const_ambiguous_claims.rs:72:15

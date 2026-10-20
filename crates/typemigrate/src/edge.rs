@@ -14,6 +14,10 @@ use crate::rows::IntoRows;
 use crate::source::{Source, TableRef, table_ref};
 use crate::table::{Schema, Table};
 
+/// An edge's direction, DERIVED from its endpoints' generations (see
+/// [`MigrationEdge::color`]) — never stored. The generation witnesses are
+/// strict and exhaustive, so `sign(gen(to) − max gen(from))` determines the
+/// color; a stored field could only agree or be a bug.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EdgeColor {
     Forward,
@@ -42,7 +46,6 @@ pub struct MigrationEdge {
     /// to create genesis roots, which are never edge targets.
     pub from_schemas: Vec<fn() -> Schema>,
     pub to: TableRef,
-    pub color: EdgeColor,
     /// Target schema, for deriving `CREATE TABLE <name>__next`.
     pub schema: fn() -> Schema,
     /// One monomorphized run fn per backend; [`Backend::edge_run`] selects.
@@ -62,6 +65,29 @@ pub struct MigrationEdge {
 }
 
 impl MigrationEdge {
+    /// The edge's direction, derived from the generation grading: strictly
+    /// above every source is [`Forward`], strictly below every source is
+    /// [`Reverse`]. `None` means the edge is not strictly graded (equal or
+    /// straddling generations, or no sources at all) — unconstructible
+    /// through [`forward`]/[`reverse`] (the witnesses are strict), so only
+    /// hand-built edges can hit it; the graph rejects them.
+    ///
+    /// [`Forward`]: EdgeColor::Forward
+    /// [`Reverse`]: EdgeColor::Reverse
+    /// [`forward`]: MigrationEdge::forward
+    /// [`reverse`]: MigrationEdge::reverse
+    pub fn color(&self) -> Option<EdgeColor> {
+        let generations = self.from.iter().map(|f| f.generation);
+        let (min, max) = (generations.clone().min()?, generations.max()?);
+        if self.to.generation > max {
+            Some(EdgeColor::Forward)
+        } else if self.to.generation < min {
+            Some(EdgeColor::Reverse)
+        } else {
+            None
+        }
+    }
+
     pub fn forward<M>() -> Self
     where
         M: Migrate + ToRow<Postgres> + ToRow<Sqlite> + ToRow<D1>,
@@ -82,7 +108,6 @@ impl MigrationEdge {
             from: <M::From as Source>::tables(),
             from_schemas: <M::From as Source>::schemas(),
             to: table_ref::<M>(),
-            color: EdgeColor::Forward,
             schema: M::schema,
             run_pg: run_edge::<Postgres, M, ForwardBody>,
             run_sqlite: run_edge::<Sqlite, M, ForwardBody>,
@@ -109,7 +134,6 @@ impl MigrationEdge {
             from: <M::From as Source>::tables(),
             from_schemas: <M::From as Source>::schemas(),
             to: table_ref::<M>(),
-            color: EdgeColor::Reverse,
             schema: M::schema,
             run_pg: run_edge::<Postgres, M, ReverseBody>,
             run_sqlite: run_edge::<Sqlite, M, ReverseBody>,

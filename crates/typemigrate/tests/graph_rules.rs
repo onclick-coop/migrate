@@ -8,8 +8,12 @@ use typemigrate::{
     Sqlite, TableRef,
 };
 
-fn t(table: &'static str, version: &'static str) -> TableRef {
-    TableRef { table, version }
+fn t(table: &'static str, version: &'static str, generation: u32) -> TableRef {
+    TableRef {
+        table,
+        version,
+        generation,
+    }
 }
 
 fn schema_stub() -> Schema {
@@ -32,12 +36,11 @@ fn run_stub_d1(_: &mut <D1 as typemigrate::Backend>::Cx<'_>) -> Result<(), Migra
     Ok(())
 }
 
-fn edge(color: EdgeColor, from: &[TableRef], to: TableRef) -> MigrationEdge {
+fn edge(from: &[TableRef], to: TableRef) -> MigrationEdge {
     MigrationEdge {
         from: from.to_vec(),
         from_schemas: vec![schema_stub as fn() -> Schema; from.len()],
         to,
-        color,
         schema: schema_stub,
         run_pg: run_stub_pg,
         run_sqlite: run_stub_sqlite,
@@ -49,12 +52,19 @@ fn edge(color: EdgeColor, from: &[TableRef], to: TableRef) -> MigrationEdge {
     }
 }
 
+/// A fixture edge whose generations grade it forward (asserted, so a
+/// mis-generationed fixture fails loudly rather than testing the wrong rule).
 fn fwd(from: &[TableRef], to: TableRef) -> MigrationEdge {
-    edge(EdgeColor::Forward, from, to)
+    let e = edge(from, to);
+    assert_eq!(e.color(), Some(EdgeColor::Forward), "fixture must be forward");
+    e
 }
 
+/// A fixture edge whose generations grade it reverse (asserted).
 fn rev(from: &[TableRef], to: TableRef) -> MigrationEdge {
-    edge(EdgeColor::Reverse, from, to)
+    let e = edge(from, to);
+    assert_eq!(e.color(), Some(EdgeColor::Reverse), "fixture must be reverse");
+    e
 }
 
 // ---------------------------------------------------------------------------
@@ -63,15 +73,15 @@ fn rev(from: &[TableRef], to: TableRef) -> MigrationEdge {
 #[test]
 fn groups_forward_impls_sharing_a_from_version_into_one_step() {
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
-        fwd(&[t("users", "UserV2")], t("users", "UserV3")),
-        fwd(&[t("users", "UserV2")], t("addresses", "Address")),
+        fwd(&[t("users", "UserV1", 1)], t("users", "UserV2", 2)),
+        fwd(&[t("users", "UserV2", 2)], t("users", "UserV3", 3)),
+        fwd(&[t("users", "UserV2", 2)], t("addresses", "Address", 3)),
     ])
     .unwrap();
     assert_eq!(graph.steps().len(), 2);
     // Both consumers of the UserV2 snapshot form one atomic step.
     assert_eq!(graph.steps()[1].edges.len(), 2);
-    assert_eq!(graph.steps()[1].sources, vec![t("users", "UserV2")]);
+    assert_eq!(graph.steps()[1].sources, vec![t("users", "UserV2", 2)]);
 }
 
 #[test]
@@ -79,11 +89,11 @@ fn a_grouped_edge_welds_its_sources_into_one_step() {
     let graph = MigrationGraph::new(vec![
         // fan-in consumes both snapshots...
         fwd(
-            &[t("users", "UserV3"), t("addresses", "Address")],
-            t("users", "UserV4"),
+            &[t("users", "UserV3", 3), t("addresses", "Address", 3)],
+            t("users", "UserV4", 4),
         ),
         // ...so an independent consumer of one of them joins the same step
-        fwd(&[t("addresses", "Address")], t("audit", "Audit")),
+        fwd(&[t("addresses", "Address", 3)], t("audit", "Audit", 4)),
     ])
     .unwrap();
     assert_eq!(graph.steps().len(), 1);
@@ -94,8 +104,8 @@ fn a_grouped_edge_welds_its_sources_into_one_step() {
 fn orders_steps_by_topological_sort_of_the_forward_dag() {
     // Registered deliberately out of order: Y->Z before X->Y.
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("things", "Y")], t("things", "Z")),
-        fwd(&[t("things", "X")], t("things", "Y")),
+        fwd(&[t("things", "Y", 2)], t("things", "Z", 3)),
+        fwd(&[t("things", "X", 1)], t("things", "Y", 2)),
     ])
     .unwrap();
     let order: Vec<&str> = graph.steps().iter().map(|s| s.sources[0].version).collect();
@@ -109,8 +119,8 @@ fn disconnected_components_are_mutually_unordered() {
     // order (the deterministic result is registration order, which carries
     // no semantic meaning).
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("a", "A1")], t("a", "A2")),
-        fwd(&[t("x", "X1")], t("x", "X2")),
+        fwd(&[t("a", "A1", 1)], t("a", "A2", 2)),
+        fwd(&[t("x", "X1", 1)], t("x", "X2", 2)),
     ])
     .unwrap();
     let sources: Vec<&str> = graph.steps().iter().map(|s| s.sources[0].version).collect();
@@ -122,8 +132,8 @@ fn disconnected_components_are_mutually_unordered() {
 #[test]
 fn derives_create_for_a_target_name_no_prior_version_claims() {
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV2")], t("users", "UserV3")),
-        fwd(&[t("users", "UserV2")], t("addresses", "Address")),
+        fwd(&[t("users", "UserV2", 2)], t("users", "UserV3", 3)),
+        fwd(&[t("users", "UserV2", 2)], t("addresses", "Address", 3)),
     ])
     .unwrap();
     // "addresses" is new; "users" is a rewrite of an existing table.
@@ -133,8 +143,8 @@ fn derives_create_for_a_target_name_no_prior_version_claims() {
 #[test]
 fn derives_drop_for_a_source_with_no_successor_claiming_its_name() {
     let graph = MigrationGraph::new(vec![fwd(
-        &[t("users", "UserV3"), t("addresses", "Address")],
-        t("users", "UserV4"),
+        &[t("users", "UserV3", 3), t("addresses", "Address", 3)],
+        t("users", "UserV4", 4),
     )])
     .unwrap();
     // The fan-in folds addresses into users: nothing targets "addresses".
@@ -145,28 +155,28 @@ fn derives_drop_for_a_source_with_no_successor_claiming_its_name() {
 #[test]
 fn derives_genesis_roots_as_from_but_never_target() {
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
-        fwd(&[t("users", "UserV2")], t("users", "UserV3")),
-        fwd(&[t("users", "UserV2")], t("addresses", "Address")),
+        fwd(&[t("users", "UserV1", 1)], t("users", "UserV2", 2)),
+        fwd(&[t("users", "UserV2", 2)], t("users", "UserV3", 3)),
+        fwd(&[t("users", "UserV2", 2)], t("addresses", "Address", 3)),
         // UserV2 is a reverse target; roots must consider forward edges only.
         rev(
-            &[t("users", "UserV3"), t("addresses", "Address")],
-            t("users", "UserV2"),
+            &[t("users", "UserV3", 3), t("addresses", "Address", 3)],
+            t("users", "UserV2", 2),
         ),
     ])
     .unwrap();
-    assert_eq!(graph.roots().to_vec(), vec![t("users", "UserV1")]);
+    assert_eq!(graph.roots().to_vec(), vec![t("users", "UserV1", 1)]);
 }
 
 #[test]
 fn step_is_reversible_only_with_full_reverse_coverage_of_its_sources() {
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
-        fwd(&[t("users", "UserV2")], t("users", "UserV3")),
-        fwd(&[t("users", "UserV2")], t("addresses", "Address")),
+        fwd(&[t("users", "UserV1", 1)], t("users", "UserV2", 2)),
+        fwd(&[t("users", "UserV2", 2)], t("users", "UserV3", 3)),
+        fwd(&[t("users", "UserV2", 2)], t("addresses", "Address", 3)),
         rev(
-            &[t("users", "UserV3"), t("addresses", "Address")],
-            t("users", "UserV2"),
+            &[t("users", "UserV3", 3), t("addresses", "Address", 3)],
+            t("users", "UserV2", 2),
         ),
     ])
     .unwrap();
@@ -182,8 +192,8 @@ fn step_is_reversible_only_with_full_reverse_coverage_of_its_sources() {
 #[test]
 fn rejects_two_edges_in_one_step_targeting_the_same_table() {
     let err = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV2")], t("users", "UserV3a")),
-        fwd(&[t("users", "UserV2")], t("users", "UserV3b")),
+        fwd(&[t("users", "UserV2", 2)], t("users", "UserV3a", 3)),
+        fwd(&[t("users", "UserV2", 2)], t("users", "UserV3b", 3)),
     ])
     .unwrap_err();
     assert!(
@@ -202,8 +212,8 @@ fn rejects_multiple_producers_of_one_version() {
     // UserX once — but whichever step ran second would silently rewrite the
     // first's output. A version has exactly one birth.
     let err = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserA")], t("users", "UserX")),
-        fwd(&[t("legacy", "LegacyB")], t("users", "UserX")),
+        fwd(&[t("users", "UserA", 1)], t("users", "UserX", 2)),
+        fwd(&[t("legacy", "LegacyB", 1)], t("users", "UserX", 2)),
     ])
     .unwrap_err();
     assert!(
@@ -223,8 +233,8 @@ fn identical_edges_dedup_instead_of_erroring() {
     // The same impl registered twice (doubled attribute, repeated manifest
     // entry) is one edge, not a duplicate-producer error.
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
-        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
+        fwd(&[t("users", "UserV1", 1)], t("users", "UserV2", 2)),
+        fwd(&[t("users", "UserV1", 1)], t("users", "UserV2", 2)),
     ])
     .unwrap();
     assert_eq!(graph.edges().len(), 1);
@@ -235,8 +245,8 @@ fn rejects_ambiguous_name_claims_across_chain_positions() {
     // Two unordered "lives" of the physical table "users": the V1->V2 chain,
     // and an unrelated chain that also claims "users" as a fresh target.
     let err = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
-        fwd(&[t("legacy", "Legacy")], t("users", "UsersRebuilt")),
+        fwd(&[t("users", "UserV1", 1)], t("users", "UserV2", 2)),
+        fwd(&[t("legacy", "Legacy", 1)], t("users", "UsersRebuilt", 2)),
     ])
     .unwrap_err();
     assert!(
@@ -246,20 +256,35 @@ fn rejects_ambiguous_name_claims_across_chain_positions() {
 }
 
 #[test]
-fn rejects_cycles_within_a_color_class() {
-    let err = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
-        fwd(&[t("users", "UserV2")], t("users", "UserV1")),
-    ])
+fn rejects_edges_whose_endpoints_are_not_strictly_graded() {
+    // Direction is derived from the generation grading, so an edge that is
+    // neither strictly above nor strictly below its sources has no color.
+    // (This also makes a version-level cycle unrepresentable: a cycle would
+    // need a strictly monotone label to increase around a loop.)
+    let err = MigrationGraph::new(vec![edge(
+        &[t("users", "UserV1", 2)],
+        t("users", "UserV1b", 2),
+    )])
     .unwrap_err();
     assert!(
         matches!(
             err,
-            GraphError::CycleInColor {
-                color: "forward",
-                ..
+            GraphError::UngradedEdge {
+                from: "UserV1",
+                to: "UserV1b"
             }
         ),
+        "{err}"
+    );
+
+    // Straddling a Grouped source's generations is equally directionless.
+    let err = MigrationGraph::new(vec![edge(
+        &[t("a", "A", 1), t("b", "B", 3)],
+        t("c", "C", 2),
+    )])
+    .unwrap_err();
+    assert!(
+        matches!(err, GraphError::UngradedEdge { to: "C", .. }),
         "{err}"
     );
 }
@@ -274,21 +299,30 @@ fn rejects_step_level_cycles_introduced_by_grouping() {
     // supported spelling is an explicit pass-through version — see
     // snapshot_passthrough_expresses_deferred_consumption below.
     let err = MigrationGraph::new(vec![
-        fwd(&[t("a", "A")], t("b", "B")),
-        fwd(&[t("b", "B")], t("c", "C")),
-        fwd(&[t("a", "A"), t("c", "C")], t("d", "D")),
+        fwd(&[t("a", "A", 1)], t("b", "B", 2)),
+        fwd(&[t("b", "B", 2)], t("c", "C", 3)),
+        fwd(&[t("a", "A", 1), t("c", "C", 3)], t("d", "D", 4)),
     ])
     .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            GraphError::CycleInColor {
-                color: "forward (steps)",
-                ..
-            }
-        ),
-        "{err}"
-    );
+    assert!(matches!(err, GraphError::StepCycle { .. }), "{err}");
+}
+
+#[test]
+fn rejects_step_cycles_even_when_every_source_set_is_an_antichain() {
+    // Regression pin for a recorded negative result (GRAPH-MODEL.md): step
+    // cycles do NOT reduce to "some step's source set is not an antichain",
+    // so the step-level check cannot be replaced by any version-level
+    // reachability test. Here the version graph is acyclic and both steps'
+    // source sets ({A,B} and {C,D}) are antichains, yet the steps cycle:
+    // S1 produces C which S2 consumes, S2 produces B which S1 consumes.
+    let err = MigrationGraph::new(vec![
+        fwd(&[t("a", "A", 1), t("b", "B", 2)], t("x", "X", 3)),
+        fwd(&[t("a", "A", 1)], t("c", "C", 2)),
+        fwd(&[t("c", "C", 2), t("d", "D", 1)], t("y", "Y", 3)),
+        fwd(&[t("d", "D", 1)], t("b", "B", 2)),
+    ])
+    .unwrap_err();
+    assert!(matches!(err, GraphError::StepCycle { .. }), "{err}");
 }
 
 #[test]
@@ -299,17 +333,17 @@ fn snapshot_passthrough_expresses_deferred_consumption() {
     // from A (same snapshot), and table "a" is auto-dropped when the fan-in
     // finally consumes A2.
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("a", "A")], t("b", "B")),
-        fwd(&[t("a", "A")], t("a", "A2")), // pass-through
-        fwd(&[t("b", "B")], t("c", "C")),
-        fwd(&[t("a", "A2"), t("c", "C")], t("d", "D")),
+        fwd(&[t("a", "A", 1)], t("b", "B", 2)),
+        fwd(&[t("a", "A", 1)], t("a", "A2", 2)), // pass-through
+        fwd(&[t("b", "B", 2)], t("c", "C", 3)),
+        fwd(&[t("a", "A2", 2), t("c", "C", 3)], t("d", "D", 4)),
     ])
     .unwrap();
 
     let order: Vec<&str> = graph.steps().iter().map(|s| s.sources[0].version).collect();
     assert_eq!(order, vec!["A", "B", "A2"]);
     let fan_in = &graph.steps()[2];
-    assert_eq!(fan_in.sources, vec![t("a", "A2"), t("c", "C")]);
+    assert_eq!(fan_in.sources, vec![t("a", "A2", 2), t("c", "C", 3)]);
     assert_eq!(fan_in.creates, vec!["d"]);
     // the held snapshot's table is released exactly when it's consumed
     assert_eq!(fan_in.drops, vec!["a", "c"]);
@@ -319,8 +353,8 @@ fn snapshot_passthrough_expresses_deferred_consumption() {
 fn rejects_reverse_edges_with_no_forward_mirror() {
     // No forward step consumes UserV2 at all.
     let err = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
-        rev(&[t("users", "UserV3")], t("users", "UserV2")),
+        fwd(&[t("users", "UserV1", 1)], t("users", "UserV2", 2)),
+        rev(&[t("users", "UserV3", 3)], t("users", "UserV2", 2)),
     ])
     .unwrap_err();
     assert!(
@@ -330,8 +364,8 @@ fn rejects_reverse_edges_with_no_forward_mirror() {
 
     // UserV1's step exists, but the reverse source isn't among its targets.
     let err = MigrationGraph::new(vec![
-        fwd(&[t("users", "UserV1")], t("users", "UserV2")),
-        rev(&[t("other", "Other")], t("users", "UserV1")),
+        fwd(&[t("users", "UserV1", 1)], t("users", "UserV2", 2)),
+        rev(&[t("other", "Other", 2)], t("users", "UserV1", 1)),
     ])
     .unwrap_err();
     assert!(
@@ -345,10 +379,10 @@ fn rejects_partial_reverse_coverage() {
     // The fan-in consumed two tables; the down only rebuilds one of them.
     let err = MigrationGraph::new(vec![
         fwd(
-            &[t("users", "UserV3"), t("addresses", "Address")],
-            t("users", "UserV4"),
+            &[t("users", "UserV3", 3), t("addresses", "Address", 3)],
+            t("users", "UserV4", 4),
         ),
-        rev(&[t("users", "UserV4")], t("users", "UserV3")),
+        rev(&[t("users", "UserV4", 4)], t("users", "UserV3", 3)),
     ])
     .unwrap_err();
     assert!(
@@ -368,9 +402,9 @@ fn grouping_is_transitive_across_grouped_edges() {
     // No edge shares a source with both others directly; the two Grouped
     // edges chain A~B and B~C, so all three snapshots are one step.
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("a", "A"), t("b", "B")], t("ab", "Ab")),
-        fwd(&[t("b", "B"), t("c", "C")], t("bc", "Bc")),
-        fwd(&[t("c", "C")], t("c2", "C2")),
+        fwd(&[t("a", "A", 1), t("b", "B", 1)], t("ab", "Ab", 2)),
+        fwd(&[t("b", "B", 1), t("c", "C", 1)], t("bc", "Bc", 2)),
+        fwd(&[t("c", "C", 1)], t("c2", "C2", 2)),
     ])
     .unwrap();
     assert_eq!(graph.steps().len(), 1);
@@ -384,11 +418,14 @@ fn full_table_lifecycle_split_then_fold_back() {
     // the fan-in is reversible via two independent (non-Grouped) downs, one
     // per source table it must reconstruct.
     let graph = MigrationGraph::new(vec![
-        fwd(&[t("users", "U1")], t("users", "U2")),
-        fwd(&[t("users", "U1")], t("addresses", "A1")),
-        fwd(&[t("users", "U2"), t("addresses", "A1")], t("users", "U3")),
-        rev(&[t("users", "U3")], t("users", "U2")),
-        rev(&[t("users", "U3")], t("addresses", "A1")),
+        fwd(&[t("users", "U1", 1)], t("users", "U2", 2)),
+        fwd(&[t("users", "U1", 1)], t("addresses", "A1", 2)),
+        fwd(
+            &[t("users", "U2", 2), t("addresses", "A1", 2)],
+            t("users", "U3", 3),
+        ),
+        rev(&[t("users", "U3", 3)], t("users", "U2", 2)),
+        rev(&[t("users", "U3", 3)], t("addresses", "A1", 2)),
     ])
     .unwrap();
 
@@ -404,7 +441,7 @@ fn full_table_lifecycle_split_then_fold_back() {
         "both sources rebuilt by separate downs"
     );
     assert_eq!(steps[1].reverse_edges.len(), 2);
-    assert_eq!(graph.roots().to_vec(), vec![t("users", "U1")]);
+    assert_eq!(graph.roots().to_vec(), vec![t("users", "U1", 1)]);
 }
 
 // ---------------------------------------------------------------------------

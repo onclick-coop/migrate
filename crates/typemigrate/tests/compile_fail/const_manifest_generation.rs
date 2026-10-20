@@ -1,7 +1,9 @@
-//! Database::VALID: the generation witness at cargo-check time for
-//! list-style code — a backward "forward" migration cannot validate.
-//! (This upgrades the list path from the post-monomorphization inline
-//! const in MigrationEdge::forward, which cargo check cannot see.)
+//! Database::VALID: a backward "forward" migration cannot validate at
+//! cargo-check time. With edge direction derived from the endpoints'
+//! generations, the edge classifies as REVERSE and fails the mirror rules
+//! (no forward step to walk down). (This upgrades the list path from the
+//! post-monomorphization inline const in MigrationEdge::forward, which
+//! cargo check cannot see.)
 
 use typemigrate::{IntoRows, Migrate, Table};
 

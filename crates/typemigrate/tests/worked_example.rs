@@ -156,8 +156,6 @@ impl Table for UserV1 {
     }
 }
 impl Source for UserV1 {
-    const MIN_GENERATION: u32 = UserV1::GENERATION;
-    const MAX_GENERATION: u32 = UserV1::GENERATION;
     const TABLES: &'static [TableRef] = &[table_ref::<UserV1>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![UserV1::schema]
@@ -206,8 +204,6 @@ impl Table for UserV2 {
     }
 }
 impl Source for UserV2 {
-    const MIN_GENERATION: u32 = UserV2::GENERATION;
-    const MAX_GENERATION: u32 = UserV2::GENERATION;
     const TABLES: &'static [TableRef] = &[table_ref::<UserV2>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![UserV2::schema]
@@ -247,8 +243,6 @@ impl Table for UserV3 {
     }
 }
 impl Source for UserV3 {
-    const MIN_GENERATION: u32 = UserV3::GENERATION;
-    const MAX_GENERATION: u32 = UserV3::GENERATION;
     const TABLES: &'static [TableRef] = &[table_ref::<UserV3>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![UserV3::schema]
@@ -298,8 +292,6 @@ impl Table for Address {
     }
 }
 impl Source for Address {
-    const MIN_GENERATION: u32 = Address::GENERATION;
-    const MAX_GENERATION: u32 = Address::GENERATION;
     const TABLES: &'static [TableRef] = &[table_ref::<Address>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![Address::schema]
@@ -359,8 +351,6 @@ impl Table for UserV4 {
     }
 }
 impl Source for UserV4 {
-    const MIN_GENERATION: u32 = UserV4::GENERATION;
-    const MAX_GENERATION: u32 = UserV4::GENERATION;
     const TABLES: &'static [TableRef] = &[table_ref::<UserV4>()];
     fn schemas() -> Vec<fn() -> Schema> {
         vec![UserV4::schema]
@@ -638,12 +628,12 @@ fn registration_yields_flat_typed_edges() {
     assert!(
         edges[..3]
             .iter()
-            .all(|e| e.color == typemigrate::EdgeColor::Forward)
+            .all(|e| e.color() == Some(typemigrate::EdgeColor::Forward))
     );
 
     // The Grouped down registers one edge with two in-tables.
     let down = &edges[3];
-    assert_eq!(down.color, typemigrate::EdgeColor::Reverse);
+    assert_eq!(down.color(), Some(typemigrate::EdgeColor::Reverse));
     assert_eq!(
         down.from,
         vec![table_ref::<UserV3>(), table_ref::<Address>()]

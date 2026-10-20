@@ -1,10 +1,10 @@
 error[E0080]: evaluation panicked: down migrations cover only part of an atomic step's source tables (reversal is per-step: every source must be reconstructed)
  --> src/database.rs
   |
-  |         validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |         validate(edges);
+  |         ^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
   |
-note: inside `validate::<769>`
+note: inside `validate`
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
@@ -12,13 +12,12 @@ note: inside `validate::<769>`
   |
  ::: src/const_validate.rs
   |
-  | / ...                   assert!(
-  | | ...                       covered,
-  | | ...                       "down migrations cover only part of an atomic step's source \
-  | | ...                        tables (reversal is per-step: every source must be \
-  | | ...                        reconstructed)"
-  | | ...                   );
-  | |_______________________- in this macro invocation
+  | /             assert!(
+  | |                 ix.rev_producer[v] != usize::MAX,
+  | |                 "down migrations cover only part of an atomic step's source tables (reversal \
+  | |                  is per-step: every source must be reconstructed)"
+  | |             );
+  | |_____________- in this macro invocation
 
 note: erroneous constant encountered
   --> tests/compile_fail/const_partial_coverage.rs:67:15

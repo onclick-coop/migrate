@@ -1,10 +1,10 @@
 error[E0080]: evaluation panicked: cycle among atomic steps: a Grouped migration consumes a version derived from another version it consumes (snapshot contraction)
  --> src/database.rs
   |
-  |         validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |         validate(edges);
+  |         ^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
   |
-note: inside `validate::<769>`
+note: inside `validate`
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
@@ -13,7 +13,7 @@ note: inside `validate::<769>`
  ::: src/const_validate.rs
   |
   | /         assert!(
-  | |             next < CAP,
+  | |             !bit_get(&reach[s], s),
   | |             "cycle among atomic steps: a Grouped migration consumes a version derived from \
   | |              another version it consumes (snapshot contraction)"
   | |         );

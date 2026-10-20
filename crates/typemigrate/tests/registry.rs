@@ -68,18 +68,18 @@ fn impls_self_register_with_type_derived_color() {
     let graph = MigrationGraph::from_registry().expect("registered graph must validate");
     assert_eq!(graph.edges().len(), 2);
 
-    // Color comes from which trait each block implements — no marking.
+    // Color is derived from the endpoints' generations — no marking.
     let forward = graph
         .edges()
         .iter()
-        .find(|e| e.color == EdgeColor::Forward)
+        .find(|e| e.color() == Some(EdgeColor::Forward))
         .unwrap();
     assert_eq!(forward.from[0].version, "WidgetV1");
     assert_eq!(forward.to.version, "WidgetV2");
     let reverse = graph
         .edges()
         .iter()
-        .find(|e| e.color == EdgeColor::Reverse)
+        .find(|e| e.color() == Some(EdgeColor::Reverse))
         .unwrap();
     assert_eq!(reverse.from[0].version, "WidgetV2");
     assert_eq!(reverse.to.version, "WidgetV1");

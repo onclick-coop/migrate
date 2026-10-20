@@ -1,10 +1,10 @@
 error[E0080]: evaluation panicked: two migrations in one atomic step target the same physical table
  --> src/database.rs
   |
-  |         validate::<{ 3 * MAX_CONST_EDGES + 1 }>(edges);
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
+  |         validate(edges);
+  |         ^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
   |
-note: inside `validate::<769>`
+note: inside `validate`
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
@@ -13,7 +13,8 @@ note: inside `validate::<769>`
  ::: src/const_validate.rs
   |
   | /                     assert!(
-  | |                         ra != rb || !str_eq(edges[a].to.table, edges[b].to.table),
+  | |                         ix.e_step[a] != ix.e_step[b]
+  | |                             || ix.vtable[ix.e_to[a]] != ix.vtable[ix.e_to[b]],
   | |                         "two migrations in one atomic step target the same physical table"
   | |                     );
   | |_____________________- in this macro invocation
