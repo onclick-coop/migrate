@@ -16,7 +16,7 @@ use crate::source::{TableRef, table_ref};
 use crate::table::Table;
 
 /// A declared set of live version structs. Implemented for tuples of
-/// [`Table`] types up to arity 16: `(User,)`, `(User, Book)`, ...
+/// [`Table`] types up to arity 32: `(User,)`, `(User, Book)`, ...
 pub trait Frontier {
     /// The declared tables, as a const — usable in const evaluation. Each
     /// ref carries its generation; generation 1 identifies a ROOT (by the
@@ -62,6 +62,22 @@ impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M);
 impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N);
 impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O);
 impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, A1);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, A1, B1);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, A1, B1, C1);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, A1, B1, C1, D1);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, A1, B1, C1, D1, E1);
+impl_frontier!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, A1, B1, C1, D1, E1, F1);
 
 /// Compare a declared frontier against an actual (table -> version) map.
 /// `None` when they agree; otherwise a human-readable diff naming every
