@@ -441,7 +441,11 @@ fn derive(edges: &[MigrationEdge]) -> Result<(Vec<Step>, Vec<TableRef>), GraphEr
     // diagnostic is richer for the double-produced case: it names both
     // culprit TYPES, which a ref cannot. The const validator asserts the
     // same identity rule while interning; this is the runtime mirror, and
-    // the only check registry-path projects get.)
+    // the only check registry-path projects get. Const INVERTS this order —
+    // its assert sits in the intern's first loop, before producer
+    // assignment — so a double-produced conflict reports the identity
+    // message there and the richer producer message here. Intended: const
+    // is the tripwire, runtime is the diagnostic authority.)
     let mut identities: HashMap<&'static str, TableRef> = HashMap::new();
     for r in edges
         .iter()

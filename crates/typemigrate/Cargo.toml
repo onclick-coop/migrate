@@ -4,7 +4,6 @@ description = "Type-safe database migrations (Postgres, SQLite, Cloudflare D1): 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
