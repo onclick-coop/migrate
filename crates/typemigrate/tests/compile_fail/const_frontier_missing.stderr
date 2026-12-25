@@ -1,6 +1,10 @@
 error[E0080]: evaluation panicked: a migration head is missing from the declared frontier
  --> src/database.rs
   |
+  | pub trait Database: Sized + 'static {
+...
+  |     const VALID: () = {
+...
   |         check_heads(edges, Self::Tables::TABLES);
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
   |

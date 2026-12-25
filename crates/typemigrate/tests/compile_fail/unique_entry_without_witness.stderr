@@ -12,8 +12,9 @@ help: the trait `UniqueColumns<(a, b)>` is not implemented for `Thing`
 note: required by a bound in `IndexDef::unique`
   --> src/table.rs
    |
+   | impl IndexDef {
+...
    |     pub const fn unique<T, S>() -> Self
-   |                  ------ required by a bound in this associated function
 ...
    |         T: crate::column::UniqueColumns<S>,
    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `IndexDef::unique`

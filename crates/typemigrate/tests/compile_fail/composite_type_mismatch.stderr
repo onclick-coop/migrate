@@ -10,5 +10,7 @@ error[E0271]: type mismatch resolving `<(region, org_id) as ColumnSet>::SqlType 
 note: required by a bound in `typemigrate::Migrate::On`
   --> src/migrate.rs
    |
+   | pub trait Migrate: Table<Origin = crate::table::Produced> {
+...
    |     type On: JoinSpec<Self::From>;
    |              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Migrate::On`

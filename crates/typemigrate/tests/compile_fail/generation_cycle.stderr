@@ -4,21 +4,9 @@ error[E0391]: cycle detected when simplifying constant for the type system `<imp
 31 | #[migration]
    | ^^^^^^^^^^^^
    |
-note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:31:1: 31:13>::VALUE`...
-  --> tests/compile_fail/generation_cycle.rs:31:1
-   |
-31 | #[migration]
-   | ^^^^^^^^^^^^
-note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:31:1: 31:13>::VALUE` for CTFE...
-  --> tests/compile_fail/generation_cycle.rs:31:1
-   |
-31 | #[migration]
-   | ^^^^^^^^^^^^
-note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:31:1: 31:13>::VALUE`...
-  --> tests/compile_fail/generation_cycle.rs:31:1
-   |
-31 | #[migration]
-   | ^^^^^^^^^^^^
+   = note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:31:1: 31:13>::VALUE`...
+   = note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:31:1: 31:13>::VALUE` for CTFE...
+   = note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:31:1: 31:13>::VALUE`...
 note: ...which requires simplifying constant for the type system `typemigrate::source::Source::MAX_GENERATION`...
   --> src/source.rs
    |
@@ -34,26 +22,10 @@ note: ...which requires simplifying constant for the type system `<impl at $DIR/
    |
 15 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES`...
-  --> tests/compile_fail/generation_cycle.rs:15:10
-   |
-15 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES` for CTFE...
-  --> tests/compile_fail/generation_cycle.rs:15:10
-   |
-15 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES`...
-  --> tests/compile_fail/generation_cycle.rs:15:10
-   |
-15 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES::promoted[0]`...
-  --> tests/compile_fail/generation_cycle.rs:15:10
-   |
-15 | #[derive(Table)]
-   |          ^^^^^
+   = note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES`...
+   = note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES` for CTFE...
+   = note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES`...
+   = note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES::promoted[0]`...
 note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::TABLES::promoted[0]`...
   --> src/source.rs
    |
@@ -64,41 +36,17 @@ note: ...which requires simplifying constant for the type system `<impl at $DIR/
    |
 15 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::GENERATION`...
-  --> tests/compile_fail/generation_cycle.rs:15:10
-   |
-15 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::GENERATION` for CTFE...
-  --> tests/compile_fail/generation_cycle.rs:15:10
-   |
-15 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::GENERATION`...
-  --> tests/compile_fail/generation_cycle.rs:15:10
-   |
-15 | #[derive(Table)]
-   |          ^^^^^
+   = note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::GENERATION`...
+   = note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::GENERATION` for CTFE...
+   = note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:15:10: 15:15>::GENERATION`...
 note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:22:1: 22:13>::VALUE`...
   --> tests/compile_fail/generation_cycle.rs:22:1
    |
 22 | #[migration]
    | ^^^^^^^^^^^^
-note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:22:1: 22:13>::VALUE`...
-  --> tests/compile_fail/generation_cycle.rs:22:1
-   |
-22 | #[migration]
-   | ^^^^^^^^^^^^
-note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:22:1: 22:13>::VALUE` for CTFE...
-  --> tests/compile_fail/generation_cycle.rs:22:1
-   |
-22 | #[migration]
-   | ^^^^^^^^^^^^
-note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:22:1: 22:13>::VALUE`...
-  --> tests/compile_fail/generation_cycle.rs:22:1
-   |
-22 | #[migration]
-   | ^^^^^^^^^^^^
+   = note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:22:1: 22:13>::VALUE`...
+   = note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:22:1: 22:13>::VALUE` for CTFE...
+   = note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:22:1: 22:13>::VALUE`...
 note: ...which requires simplifying constant for the type system `typemigrate::source::Source::MAX_GENERATION`...
   --> src/source.rs
    |
@@ -114,26 +62,10 @@ note: ...which requires simplifying constant for the type system `<impl at $DIR/
    |
  7 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES`...
-  --> tests/compile_fail/generation_cycle.rs:7:10
-   |
- 7 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES` for CTFE...
-  --> tests/compile_fail/generation_cycle.rs:7:10
-   |
- 7 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES`...
-  --> tests/compile_fail/generation_cycle.rs:7:10
-   |
- 7 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES::promoted[0]`...
-  --> tests/compile_fail/generation_cycle.rs:7:10
-   |
- 7 | #[derive(Table)]
-   |          ^^^^^
+   = note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES`...
+   = note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES` for CTFE...
+   = note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES`...
+   = note: ...which requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES::promoted[0]`...
 note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::TABLES::promoted[0]`...
   --> src/source.rs
    |
@@ -144,26 +76,14 @@ note: ...which requires simplifying constant for the type system `<impl at $DIR/
    |
  7 | #[derive(Table)]
    |          ^^^^^
-note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::GENERATION`...
-  --> tests/compile_fail/generation_cycle.rs:7:10
-   |
- 7 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::GENERATION` for CTFE...
-  --> tests/compile_fail/generation_cycle.rs:7:10
-   |
- 7 | #[derive(Table)]
-   |          ^^^^^
-note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::GENERATION`...
-  --> tests/compile_fail/generation_cycle.rs:7:10
-   |
- 7 | #[derive(Table)]
-   |          ^^^^^
+   = note: ...which requires const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::GENERATION`...
+   = note: ...which requires caching mir of `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::GENERATION` for CTFE...
+   = note: ...which requires elaborating drops for `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::GENERATION`...
    = note: ...which again requires simplifying constant for the type system `<impl at $DIR/tests/compile_fail/generation_cycle.rs:31:1: 31:13>::VALUE`, completing the cycle
 note: cycle used when const-evaluating + checking `<impl at $DIR/tests/compile_fail/generation_cycle.rs:7:10: 7:15>::Origin::{constant#0}`
   --> tests/compile_fail/generation_cycle.rs:7:10
    |
  7 | #[derive(Table)]
    |          ^^^^^
-   = note: see https://rustc-dev-guide.rust-lang.org/overview.html#queries and https://rustc-dev-guide.rust-lang.org/query.html for more information
+   = note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
    = note: this error originates in the attribute macro `migration` which comes from the expansion of the derive macro `Table` (in Nightly builds, run with -Z macro-backtrace for more info)

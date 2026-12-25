@@ -1,6 +1,10 @@
 error[E0080]: evaluation panicked: a physical table is claimed at ambiguous chain positions (two independent chain heads — e.g. two unrelated chains both claim the same table name)
  --> src/database.rs
   |
+  | pub trait Database: Sized + 'static {
+...
+  |     const VALID: () = {
+  |         let (edges, _) = Self::Migrations::EDGES.split_at(Self::Migrations::COUNT);
   |         validate(edges);
   |         ^^^^^^^^^^^^^^^ evaluation of `<BadDb as typemigrate::Database>::VALID` failed inside this call
   |
